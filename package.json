@@ -1,0 +1,30 @@
+{
+  "name": "autosherpa-whatsapp-emulator",
+  "version": "1.0.0",
+  "description": "WhatsApp Cloud API Emulator setup for AutoSherpa bot testing",
+  "type": "module",
+  "main": "emulator.js",
+  "scripts": {
+    "start": "node emulator.js",
+    "test": "node test_emulator.js",
+    "test:browse": "node test_browse_car_complete.js",
+    "simulate": "wa-emulator simulate"
+  },
+  "keywords": [
+    "whatsapp",
+    "emulator",
+    "testing"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@whatsapp-cloudapi/client": "^1.0.0",
+    "@whatsapp-cloudapi/emulator": "^1.2.0",
+    "dotenv": "^16.0.0",
+    "express": "^5.1.0",
+    "node-fetch": "^3.3.2"
+  },
+  "devDependencies": {
+    "@whatsapp-cloudapi/cli": "^1.0.0"
+  }
+}

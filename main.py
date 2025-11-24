@@ -259,17 +259,151 @@ async def handle_status_update(status: dict):
     print("=" * 20 + "\n")
 
 
+def detect_intent_from_message(text: str, intent_result: IntentResult) -> Optional[str]:
+    """
+    Detect which flow intent the message indicates.
+    Returns: 'browse_car', 'car_valuation', 'emi', 'service_booking', or None
+    """
+    intent_lower = intent_result.intent.lower()
+    text_lower = text.lower()
+    
+    # Check for browse_car intent FIRST (before valuation, as "buy" is more specific)
+    browse_keywords = ["browse", "buy", "purchase", "looking for", "want to buy", "search", "find car", "shop", "shopping"]
+    is_browse_intent = (
+        "browse" in intent_lower or
+        "buy" in intent_lower or
+        "purchase" in intent_lower or
+        "shop" in intent_lower or
+        any(keyword in text_lower for keyword in browse_keywords)
+    )
+    if is_browse_intent:
+        return "browse_car"
+    
+    # Check for service booking intent
+    service_keywords = ["book service", "service booking", "book a service", "servicing", "repair", "maintenance"]
+    is_service_intent = (
+        ("service" in intent_lower and "book" in intent_lower) or
+        ("booking" in intent_lower and "service" in text_lower) or
+        ("repair" in intent_lower or "repair" in text_lower) or
+        ("servicing" in intent_lower or "servicing" in text_lower) or
+        ("maintenance" in intent_lower or "maintenance" in text_lower) or
+        any(keyword in text_lower for keyword in service_keywords)
+    )
+    if is_service_intent:
+        return "service_booking"
+    
+    # Check for EMI intent
+    emi_keywords = ["emi", "loan", "installment", "finance", "down payment", "monthly payment", "monthly emi", "calculate emi"]
+    is_emi_intent = (
+        "emi" in intent_lower or
+        ("loan" in intent_lower and "car" in text_lower) or
+        "installment" in intent_lower or
+        ("finance" in intent_lower and "car" in text_lower) or
+        any(keyword in text_lower for keyword in emi_keywords)
+    )
+    if is_emi_intent:
+        return "emi"
+    
+    # Check for car_valuation intent (more specific keywords to avoid false positives)
+    valuation_keywords = ["value", "valuation", "worth", "resale", "sell my car", "how much is my car", "estimate", "appraise"]
+    is_valuation_intent = (
+        "value" in intent_lower or
+        "valuation" in intent_lower or
+        ("worth" in intent_lower and "car" in text_lower) or
+        ("resale" in intent_lower or "resale" in text_lower) or
+        ("sell" in intent_lower and "car" in text_lower) or
+        ("estimate" in intent_lower and "car" in text_lower) or
+        any(keyword in text_lower for keyword in valuation_keywords)
+    )
+    # Only match "price" if it's clearly about valuation, not buying
+    if "price" in intent_lower or "price" in text_lower:
+        # If "buy" or "purchase" is also present, it's browse_car, not valuation
+        if "buy" not in text_lower and "purchase" not in text_lower:
+            is_valuation_intent = True
+    
+    if is_valuation_intent:
+        return "car_valuation"
+    
+    return None
+
+
 async def process_text_message(from_number: str, text: str, message_id: str):
     """
     Process incoming text messages with intent extraction and response generation.
     Handles both car-related queries and out-of-context questions gracefully.
     Routes to specific flows (like browse_car) when appropriate.
+    Detects intent switches and allows users to change flows mid-conversation.
     """
     try:
-        # Check if user is in an active conversation flow
+        # Step 1: Extract intent FIRST (before checking existing flows)
+        intent_result: IntentResult = await extract_intent(text)
+        print("Intent extraction result:")
+        print(f"  Intent: {intent_result.intent}")
+        print(f"  Summary: {intent_result.summary}")
+        print(f"  Confidence: {intent_result.confidence:.2f}")
+        if intent_result.entities:
+            print(f"  Entities: {intent_result.entities}")
+        
+        # Step 2: Detect the intended flow from the message
+        detected_flow = detect_intent_from_message(text, intent_result)
+        
+        # Step 3: Check if user is in an active conversation flow
         state = conversation_manager.get_state(from_number)
-        if state and state.flow_name == "browse_car":
-            # User is in browse car flow, handle it directly
+        current_flow = state.flow_name if state else None
+        
+        # Step 4: Check for intent switch - if user wants a different flow, clear old state
+        if current_flow and detected_flow and detected_flow != current_flow:
+            print(f"Intent switch detected: {current_flow} -> {detected_flow}")
+            conversation_manager.clear_state(from_number)
+            state = None
+            current_flow = None
+        
+        # Step 5: Route to appropriate flow
+        if detected_flow == "browse_car":
+            try:
+                response_text = await handle_browse_car_flow(from_number, text, intent_result)
+                await send_whatsapp_message(from_number, response_text)
+                print(f"Browse car flow response sent to {from_number}")
+                return
+            except Exception as flow_exc:
+                print(f"Error in browse car flow: {flow_exc}")
+                # Fall through to normal processing
+        
+        elif detected_flow == "service_booking":
+            try:
+                from service_booking_flow import handle_service_booking_flow
+                response_text = await handle_service_booking_flow(from_number, text, intent_result)
+                await send_whatsapp_message(from_number, response_text)
+                print(f"Service booking flow response sent to {from_number}")
+                return
+            except Exception as flow_exc:
+                print(f"Error in service booking flow: {flow_exc}")
+                # Fall through to normal processing
+        
+        elif detected_flow == "emi":
+            try:
+                from emi_flow import handle_emi_flow
+                response_text = await handle_emi_flow(from_number, text, intent_result)
+                await send_whatsapp_message(from_number, response_text)
+                print(f"EMI flow response sent to {from_number}")
+                return
+            except Exception as flow_exc:
+                print(f"Error in EMI flow: {flow_exc}")
+                # Fall through to normal processing
+        
+        elif detected_flow == "car_valuation":
+            try:
+                from car_valuation_flow import handle_car_valuation_flow
+                response_text = await handle_car_valuation_flow(from_number, text, intent_result)
+                await send_whatsapp_message(from_number, response_text)
+                print(f"Car valuation flow response sent to {from_number}")
+                return
+            except Exception as flow_exc:
+                print(f"Error in car valuation flow: {flow_exc}")
+                # Fall through to normal processing
+        
+        # Step 6: If user is in an existing flow but no new intent detected, continue that flow
+        if state and current_flow == "browse_car":
             try:
                 response_text = await handle_browse_car_flow(from_number, text, None)
                 await send_whatsapp_message(from_number, response_text)
@@ -279,8 +413,7 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 print(f"Error in browse car flow: {flow_exc}")
                 # Fall through to normal processing
         
-        if state and state.flow_name == "car_valuation":
-            # User is in car valuation flow, handle it directly
+        if state and current_flow == "car_valuation":
             try:
                 from car_valuation_flow import handle_car_valuation_flow
                 response_text = await handle_car_valuation_flow(from_number, text, None)
@@ -291,8 +424,7 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 print(f"Error in car valuation flow: {flow_exc}")
                 # Fall through to normal processing
         
-        if state and state.flow_name == "emi":
-            # User is in EMI flow, handle it directly
+        if state and current_flow == "emi":
             try:
                 from emi_flow import handle_emi_flow
                 response_text = await handle_emi_flow(from_number, text, None)
@@ -303,8 +435,7 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 print(f"Error in EMI flow: {flow_exc}")
                 # Fall through to normal processing
         
-        if state and state.flow_name == "service_booking":
-            # User is in service booking flow, handle it directly
+        if state and current_flow == "service_booking":
             try:
                 from service_booking_flow import handle_service_booking_flow
                 response_text = await handle_service_booking_flow(from_number, text, None)
@@ -313,105 +444,6 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 return
             except Exception as flow_exc:
                 print(f"Error in service booking flow: {flow_exc}")
-                # Fall through to normal processing
-        
-        # Step 1: Extract intent from the message
-        intent_result: IntentResult = await extract_intent(text)
-        print("Intent extraction result:")
-        print(f"  Intent: {intent_result.intent}")
-        print(f"  Summary: {intent_result.summary}")
-        print(f"  Confidence: {intent_result.confidence:.2f}")
-        if intent_result.entities:
-            print(f"  Entities: {intent_result.entities}")
-        
-        # Step 2: Check for service booking intent
-        intent_lower = intent_result.intent.lower()
-        text_lower = text.lower()
-        
-        service_keywords = ["book service", "service booking", "book a service", "service", "servicing", "repair", "maintenance", "book"]
-        is_service_intent = (
-            "service" in intent_lower or
-            "booking" in intent_lower or
-            "book" in intent_lower or
-            "repair" in intent_lower or
-            "servicing" in intent_lower or
-            any(keyword in text_lower for keyword in service_keywords)
-        )
-        
-        if is_service_intent:
-            # Route to service booking flow
-            try:
-                from service_booking_flow import handle_service_booking_flow
-                response_text = await handle_service_booking_flow(from_number, text, intent_result)
-                await send_whatsapp_message(from_number, response_text)
-                print(f"Service booking flow initiated for {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"Error initiating service booking flow: {flow_exc}")
-                # Fall through to normal processing
-        
-        # Step 3: Check for EMI intent
-        emi_keywords = ["emi", "loan", "installment", "finance", "down payment", "monthly payment", "monthly emi", "calculate emi"]
-        is_emi_intent = (
-            "emi" in intent_lower or
-            "loan" in intent_lower or
-            "installment" in intent_lower or
-            "finance" in intent_lower or
-            any(keyword in text_lower for keyword in emi_keywords)
-        )
-        
-        if is_emi_intent:
-            # Route to EMI flow
-            try:
-                from emi_flow import handle_emi_flow
-                response_text = await handle_emi_flow(from_number, text, intent_result)
-                await send_whatsapp_message(from_number, response_text)
-                print(f"EMI flow initiated for {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"Error initiating EMI flow: {flow_exc}")
-                # Fall through to normal processing
-        
-        # Step 4: Check for car_valuation intent
-        valuation_keywords = ["value", "valuation", "price", "worth", "resale", "sell", "how much", "estimate", "appraise"]
-        is_valuation_intent = (
-            "value" in intent_lower or
-            "valuation" in intent_lower or
-            "price" in intent_lower or
-            "worth" in intent_lower or
-            any(keyword in text_lower for keyword in valuation_keywords)
-        )
-        
-        if is_valuation_intent:
-            # Route to car valuation flow
-            try:
-                from car_valuation_flow import handle_car_valuation_flow
-                response_text = await handle_car_valuation_flow(from_number, text, intent_result)
-                await send_whatsapp_message(from_number, response_text)
-                print(f"Car valuation flow initiated for {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"Error initiating car valuation flow: {flow_exc}")
-                # Fall through to normal processing
-        
-        # Step 5: Check for browse_car intent
-        browse_keywords = ["browse", "buy", "purchase", "looking for", "want to buy", "search", "find car"]
-        is_browse_intent = (
-            "browse" in intent_lower or
-            "buy" in intent_lower or
-            "purchase" in intent_lower or
-            any(keyword in text_lower for keyword in browse_keywords)
-        )
-        
-        if is_browse_intent:
-            # Route to browse car flow
-            try:
-                response_text = await handle_browse_car_flow(from_number, text, intent_result)
-                await send_whatsapp_message(from_number, response_text)
-                print(f"Browse car flow initiated for {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"Error initiating browse car flow: {flow_exc}")
                 # Fall through to normal processing
         
         # Step 6: Determine if the query is car-related

@@ -146,10 +146,15 @@ async def extract_intent(
 
 def _build_prompt(message: str) -> str:
     return (
-        "You are a precise intent extraction service. "
+        "You are a precise intent extraction service for a car dealership chatbot. "
         "Given the following user message, identify the user's intent, "
         "summarise it in a single sentence, estimate a confidence score between 0 and 1, "
         "and extract key entities as a JSON dictionary.\n\n"
+        "Important distinctions:\n"
+        "- 'buy car', 'purchase car', 'looking for car', 'want to buy' = buying/browsing intent\n"
+        "- 'value my car', 'car worth', 'resale value', 'sell my car' = valuation intent\n"
+        "- 'calculate EMI', 'loan', 'finance' = EMI/loan intent\n"
+        "- 'book service', 'repair', 'maintenance' = service booking intent\n\n"
         "Return your answer as compact JSON with exactly the keys: intent (string), "
         "summary (string), confidence (float between 0 and 1), entities (object mapping).\n\n"
         f"User message: {message}"
