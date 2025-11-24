@@ -1,4 +1,4 @@
-"""Intelligent message analysis for EMI flow using Gemini LLM."""
+"""Intelligent message analysis for EMI flow using Gemini LLM with system prompts."""
 
 import os
 import json
@@ -15,25 +15,27 @@ class EMIAnalysisError(RuntimeError):
     """Raised when EMI analysis fails."""
 
 
-async def analyze_emi_message(
+async def process_emi_message(
     message: str,
     conversation_context: Dict[str, Any],
-    available_brands: list,
+    available_cars: Optional[list] = None,
     *,
     model: Optional[str] = None,
-    timeout: float = 12.0,
+    timeout: float = 15.0,
     client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
-    """Analyze user message in the context of EMI flow.
+    """Process user message in EMI flow using system prompts.
     
     Returns:
         {
-            "extracted_car_id": int or None,
-            "extracted_down_payment": float or None,
-            "extracted_tenure": int or None,
-            "user_intent": str,
-            "needs_clarification": bool,
-            "clarification_question": str or None,
+            "action": str,  # "select_car", "collect_down_payment", "select_tenure", "calculate_emi", etc.
+            "extracted_data": dict,  # Extracted car_id, down_payment, tenure
+            "next_step": str,  # Next step in the flow
+            "response": str,  # The response to send to user
+            "update_state": dict,  # State updates to apply
+            "needs_confirmation": bool,  # True if action switches flow and intent is unclear
+            "potential_flow_switch": dict or None,  # {"target_flow": str, "target_message": str} if switching flows
+            "confirmation_message": str or None,  # Question to ask if needs_confirmation is true
         }
     """
     api_key = os.getenv("GOOGLE_API_KEY")
@@ -43,58 +45,207 @@ async def analyze_emi_message(
     resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
     url = _API_URL_TEMPLATE.format(model=resolved_model)
     
-    # Build context
+    # Build comprehensive context
     current_step = conversation_context.get("step", "selecting_car")
-    selected_car = conversation_context.get("data", {}).get("selected_car")
-    down_payment = conversation_context.get("data", {}).get("down_payment")
-    tenure = conversation_context.get("data", {}).get("tenure")
+    collected_data = conversation_context.get("data", {})
+    selected_car = collected_data.get("selected_car")
+    down_payment = collected_data.get("down_payment")
+    tenure = collected_data.get("tenure")
     
-    context_info = f"""
-Current conversation state:
-- Step: {current_step}
-- Selected car: {selected_car}
-- Down payment: {down_payment}
-- Tenure: {tenure} months
-"""
-    
-    prompt = f"""You are an intelligent car finance assistant helping a customer calculate EMI for a car purchase. Analyze the user's message and extract relevant information.
+    # Build system prompt based on current step
+    if current_step == "selecting_car":
+        cars_info = ""
+        if available_cars:
+            for idx, car in enumerate(available_cars[:10], 1):
+                price = car.get('price', 0) / 100000 if car.get('price') else 0
+                cars_info += f"{idx}. {car.get('brand', 'N/A')} {car.get('model', 'N/A')} - ₹{price:.2f} Lakh\n"
+        
+        system_prompt = f"""You are an intelligent car finance assistant helping a customer calculate EMI for a car purchase.
 
-{context_info}
+CURRENT SITUATION:
+- Step: Selecting car for EMI calculation
+- Available cars:
+{cars_info if cars_info else 'No cars available - user needs to browse cars first'}
 
-User's message: "{message}"
+USER'S MESSAGE: "{message}"
 
-Analyze this message and extract:
-1. Car selection (if mentioned as a number like 1, 2, 3)
-2. Down payment amount (if mentioned) - extract in rupees or lakhs. Convert lakhs to rupees (1 lakh = 100000)
-3. Loan tenure (if mentioned) - extract in months (e.g., "12 months", "2 years" = 24 months, "36 months")
-4. User's intent - what is the user trying to do? (e.g., "selecting_car", "providing_down_payment", "selecting_tenure", "asking_question", "changing_criteria")
-5. Whether clarification is needed
-6. If clarification needed, what question to ask
+YOUR TASK:
+1. Understand what the user wants:
+   - Selecting a car by number (1, 2, 3, etc.) → action: "select_car"
+   - Wanting to browse cars first → action: "browse_cars" (THIS SWITCHES TO A DIFFERENT FLOW - needs confirmation if unclear)
+   - Asking questions → action: "answer_question"
+2. IMPORTANT: If the user's message is ambiguous about switching to browse cars flow (e.g., mentions "browse", "search", "find" but could also mean something else in current context), set needs_confirmation: true
+3. If selecting car, extract car number
+4. Generate a natural, helpful response
+5. Determine next step
+
+THINK STEP BY STEP:
+- What is the user trying to do?
+- Is it clear they want to switch to browse cars flow, or could they be asking something else?
+- If unclear, we need to confirm before switching
+- Did they select a car number?
+- How should I respond?
 
 Return your analysis as JSON with these exact keys:
 {{
-    "extracted_car_id": number_or_null,
-    "extracted_down_payment": number_or_null,
-    "extracted_tenure": number_or_null,
-    "user_intent": "intent_string",
-    "needs_clarification": true_or_false,
-    "clarification_question": "question_or_null",
-    "confidence": 0.0_to_1.0
-}}
+    "action": "select_car" | "browse_cars" | "answer_question",
+    "extracted_data": {{
+        "car_number": number_or_null
+    }},
+    "next_step": "down_payment" | "selecting_car",
+    "response": "natural response text",
+    "update_state": {{
+        "selected_car": car_object_or_null
+    }},
+    "needs_confirmation": true_or_false,  # true if action switches flow and intent is unclear
+    "confirmation_message": "confirmation_question_or_null",  # Question to ask if needs_confirmation is true
+    "reasoning": "brief explanation"
+}}"""
 
-Important:
-- Down payment should be in rupees (convert from lakhs if needed)
-- Tenure should be in months (convert from years if needed: 1 year = 12 months, 2 years = 24 months, etc.)
-- If user says "change" or "different", intent is "changing_criteria"
-- If user provides a number (1, 2, 3), it could be car selection or tenure - use context to determine
-- Be smart about understanding user's intent even if they don't use exact words
-"""
-    
+    elif current_step == "down_payment":
+        car_info = f"{selected_car.get('brand', 'N/A')} {selected_car.get('model', 'N/A')}" if selected_car else "N/A"
+        car_price = selected_car.get('price', 0) if selected_car else 0
+        
+        system_prompt = f"""You are an intelligent car finance assistant collecting down payment information.
+
+CURRENT SITUATION:
+- Step: Collecting down payment
+- Selected car: {car_info}
+- Car price: ₹{car_price:,.0f}
+- Down payment collected: {down_payment or 'Not provided'}
+
+USER'S MESSAGE: "{message}"
+
+YOUR TASK:
+1. Extract down payment amount from message
+   - Look for patterns like "5 lakh", "500000", "₹5 lakh", "5L"
+   - Convert lakhs to rupees (1 lakh = 100000)
+   - Extract direct rupee amounts
+2. Validate down payment (should be less than car price)
+3. Determine action:
+   - If down payment provided and valid → action: "collect_tenure"
+   - If down payment missing or invalid → action: "collect_down_payment"
+4. Generate a natural, helpful response
+5. Determine next step
+
+THINK STEP BY STEP:
+- What did the user say?
+- What down payment amount can I extract?
+- Is it valid?
+- What should I do next?
+
+Return your analysis as JSON with these exact keys:
+{{
+    "action": "collect_down_payment" | "collect_tenure",
+    "extracted_data": {{
+        "down_payment": number_or_null  # in rupees
+    }},
+    "next_step": "down_payment" | "selecting_tenure",
+    "response": "natural response text",
+    "update_state": {{
+        "down_payment": number_or_null
+    }},
+    "reasoning": "brief explanation"
+}}"""
+
+    elif current_step == "selecting_tenure":
+        car_info = f"{selected_car.get('brand', 'N/A')} {selected_car.get('model', 'N/A')}" if selected_car else "N/A"
+        car_price = selected_car.get('price', 0) if selected_car else 0
+        loan_amount = car_price - (down_payment or 0)
+        
+        system_prompt = f"""You are an intelligent car finance assistant helping select loan tenure.
+
+CURRENT SITUATION:
+- Step: Selecting loan tenure
+- Selected car: {car_info}
+- Car price: ₹{car_price:,.0f}
+- Down payment: ₹{down_payment:,.0f} if down_payment else 'Not set'
+- Loan amount: ₹{loan_amount:,.0f}
+- Available tenure options: 12, 24, 36, 48, 60, 72 months
+- Tenure collected: {tenure or 'Not provided'}
+
+USER'S MESSAGE: "{message}"
+
+YOUR TASK:
+1. Extract tenure from message
+   - Look for numbers like "12", "24", "36", "48", "60", "72" (months)
+   - Or "1 year" = 12 months, "2 years" = 24 months, etc.
+   - Must match one of: 12, 24, 36, 48, 60, 72
+2. Determine action:
+   - If tenure provided and valid → action: "calculate_emi"
+   - If tenure missing or invalid → action: "collect_tenure"
+3. Generate a natural, helpful response
+4. Determine next step
+
+THINK STEP BY STEP:
+- What did the user say?
+- What tenure can I extract?
+- Is it valid?
+- What should I do next?
+
+Return your analysis as JSON with these exact keys:
+{{
+    "action": "collect_tenure" | "calculate_emi",
+    "extracted_data": {{
+        "tenure": number_or_null  # in months (12, 24, 36, 48, 60, or 72)
+    }},
+    "next_step": "selecting_tenure" | "showing_emi",
+    "response": "natural response text",
+    "update_state": {{
+        "tenure": number_or_null
+    }},
+    "reasoning": "brief explanation"
+}}"""
+
+    elif current_step == "showing_emi":
+        system_prompt = f"""You are an intelligent car finance assistant showing EMI calculation results.
+
+CURRENT SITUATION:
+- Step: Showing EMI calculation
+- Selected car: {selected_car.get('brand', 'N/A')} {selected_car.get('model', 'N/A')} if selected_car else 'N/A'
+- Down payment: ₹{down_payment:,.0f} if down_payment else 'N/A'
+- Tenure: {tenure} months if tenure else 'N/A'
+
+USER'S MESSAGE: "{message}"
+
+YOUR TASK:
+1. Understand what the user wants:
+   - Calculate EMI for another car → action: "calculate_another"
+   - Change down payment/tenure → action: "change_parameters"
+   - Ask questions → action: "answer_question"
+2. Generate a natural, helpful response
+3. Determine next step
+
+THINK STEP BY STEP:
+- What is the user trying to do?
+- How should I respond?
+
+Return your analysis as JSON with these exact keys:
+{{
+    "action": "calculate_another" | "change_parameters" | "answer_question",
+    "extracted_data": {{}},
+    "next_step": "selecting_car" | "down_payment" | "showing_emi",
+    "response": "natural response text",
+    "update_state": {{}},
+    "reasoning": "brief explanation"
+}}"""
+
+    else:
+        system_prompt = f"""You are an intelligent car finance assistant. Analyze the user's message and determine the appropriate action.
+
+CURRENT SITUATION:
+- Step: {current_step}
+- Context: {json.dumps(conversation_context, indent=2)}
+
+USER'S MESSAGE: "{message}"
+
+Think about what the user wants and provide a natural response. Return JSON with action, response, and next_step."""
+
     payload = {
         "contents": [
             {
                 "role": "user",
-                "parts": [{"text": prompt}]
+                "parts": [{"text": system_prompt}]
             }
         ],
         "generationConfig": {
@@ -142,18 +293,36 @@ Important:
     
     try:
         parsed = json.loads(candidate_text)
-        
-        return {
-            "extracted_car_id": parsed.get("extracted_car_id"),
-            "extracted_down_payment": parsed.get("extracted_down_payment"),
-            "extracted_tenure": parsed.get("extracted_tenure"),
-            "user_intent": parsed.get("user_intent", "unknown"),
-            "needs_clarification": parsed.get("needs_clarification", False),
-            "clarification_question": parsed.get("clarification_question"),
-            "confidence": parsed.get("confidence", 0.0),
-        }
+        return parsed
     except json.JSONDecodeError as exc:
         raise EMIAnalysisError("Failed to parse Gemini response as JSON") from exc
+
+
+# Keep old function names for backward compatibility
+async def analyze_emi_message(
+    message: str,
+    conversation_context: Dict[str, Any],
+    available_brands: list,
+    **kwargs
+) -> Dict[str, Any]:
+    """Legacy function - redirects to process_emi_message."""
+    result = await process_emi_message(
+        message=message,
+        conversation_context=conversation_context,
+        **kwargs
+    )
+    
+    # Convert to old format for backward compatibility
+    extracted_data = result.get("extracted_data", {})
+    return {
+        "extracted_car_id": extracted_data.get("car_number"),
+        "extracted_down_payment": extracted_data.get("down_payment"),
+        "extracted_tenure": extracted_data.get("tenure"),
+        "user_intent": result.get("action", "unknown"),
+        "needs_clarification": result.get("action") in ["collect_down_payment", "collect_tenure"],
+        "clarification_question": result.get("response") if result.get("action") in ["collect_down_payment", "collect_tenure"] else None,
+        "confidence": 0.9,
+    }
 
 
 async def generate_emi_response(
@@ -161,132 +330,16 @@ async def generate_emi_response(
     conversation_context: Dict[str, Any],
     analysis_result: Dict[str, Any],
     available_brands: list,
-    *,
-    model: Optional[str] = None,
-    timeout: float = 12.0,
-    client: Optional[httpx.AsyncClient] = None,
+    **kwargs
 ) -> str:
-    """Generate a human-like, contextual response for the EMI flow."""
-    api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        raise ResponseGenerationError("GOOGLE_API_KEY is not configured")
+    """Legacy function - now uses the response from process_emi_message."""
+    if "response" in analysis_result:
+        return analysis_result["response"]
     
-    resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-    url = _API_URL_TEMPLATE.format(model=resolved_model)
+    result = await process_emi_message(
+        message=message,
+        conversation_context=conversation_context,
+        **kwargs
+    )
     
-    current_step = conversation_context.get("step", "selecting_car")
-    selected_car = conversation_context.get("data", {}).get("selected_car")
-    down_payment = conversation_context.get("data", {}).get("down_payment")
-    tenure = conversation_context.get("data", {}).get("tenure")
-    
-    # Build context-aware prompt
-    if current_step == "selecting_car":
-        system_prompt = f"""You are a friendly and professional car finance assistant helping a customer calculate EMI.
-
-Current situation:
-- You're helping them select a car for EMI calculation
-- Available brands: {', '.join(available_brands)}
-
-User's message: "{message}"
-Analysis: {analysis_result['user_intent']}
-
-Your task:
-1. Acknowledge what the user said in a warm, human way
-2. Guide them to select a car or browse cars
-3. Be conversational, friendly, and helpful
-4. Keep it brief (2-3 sentences max)
-5. Use emojis sparingly but naturally
-
-Generate a natural, human-like response:"""
-    
-    elif current_step == "down_payment":
-        car_info = f"{selected_car.get('brand', '')} {selected_car.get('model', '')}" if selected_car else "selected car"
-        system_prompt = f"""You are a friendly car finance assistant helping with down payment.
-
-Current situation:
-- Car selected: {car_info}
-- Car price: ₹{selected_car.get('price', 0):,.0f} if selected_car else 'Not available'
-
-User's message: "{message}"
-Analysis: {analysis_result['user_intent']}
-
-Your task:
-- If they provided down payment, confirm it enthusiastically
-- If not, ask for down payment amount naturally
-- Be warm, professional, and human-like
-- Keep it brief (2-3 sentences max)
-
-Generate a natural response:"""
-    
-    elif current_step == "selecting_tenure":
-        system_prompt = f"""You are a friendly car finance assistant helping select loan tenure.
-
-Current situation:
-- Down payment: ₹{down_payment:,.0f} if down_payment else 'Not set'
-
-User's message: "{message}"
-Analysis: {analysis_result['user_intent']}
-
-Your task:
-- If they selected tenure, acknowledge it
-- If not, guide them to select a tenure option
-- Be warm and professional
-- Keep it brief (2-3 sentences max)
-
-Generate a natural response:"""
-    
-    else:
-        system_prompt = f"""You are a friendly car finance assistant. User said: "{message}". Respond naturally and helpfully."""
-    
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": system_prompt}]
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.7,
-            "topP": 0.95,
-            "topK": 40,
-            "maxOutputTokens": 200,
-        },
-    }
-    
-    request_context = {
-        "method": "POST",
-        "url": url,
-        "params": {"key": api_key},
-        "headers": {"Content-Type": "application/json"},
-        "json": payload,
-        "timeout": timeout,
-    }
-    
-    try:
-        if client:
-            response = await client.request(**request_context)
-        else:
-            async with httpx.AsyncClient() as local_client:
-                response = await local_client.request(**request_context)
-    except httpx.RequestError as exc:
-        raise ResponseGenerationError("Failed to reach Gemini API") from exc
-    
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise ResponseGenerationError(
-            f"Gemini API request failed with status {exc.response.status_code}"
-        ) from exc
-    
-    payload = response.json()
-    try:
-        generated_text = (
-            payload["candidates"][0]["content"]["parts"][0]["text"]
-        ).strip()
-    except (KeyError, IndexError, TypeError) as exc:
-        raise ResponseGenerationError(
-            "Gemini API returned an unexpected response structure"
-        ) from exc
-    
-    return generated_text
-
+    return result.get("response", "I'm here to help you calculate EMI! How can I assist you?")

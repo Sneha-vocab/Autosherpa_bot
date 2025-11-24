@@ -1,4 +1,4 @@
-"""Intelligent message analysis for car valuation flow using Gemini LLM."""
+"""Intelligent message analysis for car valuation flow using Gemini LLM with system prompts."""
 
 import os
 import json
@@ -15,28 +15,28 @@ class CarValuationAnalysisError(RuntimeError):
     """Raised when car valuation analysis fails."""
 
 
-async def analyze_valuation_message(
+async def process_valuation_message(
     message: str,
     conversation_context: Dict[str, Any],
     available_brands: list,
     available_fuel_types: list,
     *,
     model: Optional[str] = None,
-    timeout: float = 12.0,
+    timeout: float = 15.0,
     client: Optional[httpx.AsyncClient] = None,
 ) -> Dict[str, Any]:
-    """Analyze user message in the context of car valuation flow.
+    """Process user message in car valuation flow using system prompts.
     
     Returns:
         {
-            "extracted_brand": str or None,
-            "extracted_model": str or None,
-            "extracted_year": int or None,
-            "extracted_fuel_type": str or None,
-            "extracted_condition": str or None,
-            "user_intent": str,
-            "needs_clarification": bool,
-            "clarification_question": str or None,
+            "action": str,  # "collect_info", "calculate_valuation", "reset_criteria", etc.
+            "extracted_data": dict,  # Extracted brand, model, year, fuel_type, condition
+            "next_step": str,  # Next step in the flow
+            "response": str,  # The response to send to user
+            "update_state": dict,  # State updates to apply
+            "needs_confirmation": bool,  # True if action switches flow and intent is unclear
+            "potential_flow_switch": dict or None,  # {"target_flow": str, "target_message": str} if switching flows
+            "confirmation_message": str or None,  # Question to ask if needs_confirmation is true
         }
     """
     api_key = os.getenv("GOOGLE_API_KEY")
@@ -46,65 +46,118 @@ async def analyze_valuation_message(
     resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
     url = _API_URL_TEMPLATE.format(model=resolved_model)
     
-    # Build context
+    # Build comprehensive context
     current_step = conversation_context.get("step", "collecting_info")
-    collected_brand = conversation_context.get("data", {}).get("brand")
-    collected_model = conversation_context.get("data", {}).get("model")
-    collected_year = conversation_context.get("data", {}).get("year")
-    collected_fuel_type = conversation_context.get("data", {}).get("fuel_type")
-    collected_condition = conversation_context.get("data", {}).get("condition")
+    collected_data = conversation_context.get("data", {})
+    collected_brand = collected_data.get("brand")
+    collected_model = collected_data.get("model")
+    collected_year = collected_data.get("year")
+    collected_fuel_type = collected_data.get("fuel_type")
+    collected_condition = collected_data.get("condition")
     
-    context_info = f"""
-Current conversation state:
-- Step: {current_step}
-- Already collected: Brand={collected_brand}, Model={collected_model}, Year={collected_year}, Fuel Type={collected_fuel_type}, Condition={collected_condition}
-- Available brands in database: {', '.join(available_brands)}
-- Available fuel types: {', '.join(available_fuel_types)}
-"""
-    
-    prompt = f"""You are an intelligent car valuation assistant helping a customer get their car valued. Analyze the user's message and extract relevant information.
+    # Build system prompt based on current step
+    if current_step == "collecting_info":
+        system_prompt = f"""You are an intelligent car valuation assistant helping a customer get their car valued.
+You need to understand what the user wants and guide them through the process.
 
-{context_info}
+CURRENT SITUATION:
+- Step: Collecting car information (Brand, Model, Year, Fuel Type, Condition)
+- Already collected: Brand={collected_brand or 'Not provided'}, Model={collected_model or 'Not provided'}, Year={collected_year or 'Not provided'}, Fuel Type={collected_fuel_type or 'Not provided'}, Condition={collected_condition or 'Not provided'}
+- Available brands in database: {', '.join(available_brands) if available_brands else 'None'}
+- Available fuel types: {', '.join(available_fuel_types) if available_fuel_types else 'None'}
 
-User's message: "{message}"
+USER'S MESSAGE: "{message}"
 
-Analyze this message and extract:
-1. Brand name (if mentioned) - must match one of the available brands exactly (case-insensitive)
-2. Model name (if mentioned) - extract the car model name
-3. Year of manufacturing (if mentioned) - extract as a 4-digit year (e.g., 2020, 2018)
-4. Fuel type (if mentioned) - must match one of: {', '.join(available_fuel_types)} (case-insensitive)
-5. Condition (if mentioned) - extract condition like "excellent", "good", "fair", "poor", "very good", "average"
-6. User's intent - what is the user trying to do? (e.g., "providing_brand", "providing_model", "providing_year", "providing_fuel_type", "providing_condition", "asking_question", "changing_criteria")
-7. Whether clarification is needed
-8. If clarification needed, what question to ask
+YOUR TASK:
+1. Understand what information the user provided (brand, model, year, fuel type, condition)
+2. Match brand/fuel_type to available options (case-insensitive)
+3. Extract year as 4-digit number (1990-current year)
+4. Extract condition (excellent, very good, good, average, fair, poor)
+5. Determine what action to take:
+   - If all info collected (brand, model, year, fuel_type, condition) → action: "calculate_valuation"
+   - If missing info → action: "collect_info", ask for what's missing
+   - If user wants to change/restart → action: "reset_criteria"
+6. Generate a natural, friendly response
+7. Determine next step and state updates
+
+THINK STEP BY STEP:
+- What did the user say?
+- What information can I extract?
+- What's still missing?
+- What should I do next?
+- How should I respond naturally?
 
 Return your analysis as JSON with these exact keys:
 {{
-    "extracted_brand": "brand_name_or_null",
-    "extracted_model": "model_name_or_null",
-    "extracted_year": number_or_null,
-    "extracted_fuel_type": "fuel_type_or_null",
-    "extracted_condition": "condition_or_null",
-    "user_intent": "intent_string",
-    "needs_clarification": true_or_false,
-    "clarification_question": "question_or_null",
-    "confidence": 0.0_to_1.0
-}}
+    "action": "collect_info" | "calculate_valuation" | "reset_criteria",
+    "extracted_data": {{
+        "brand": "brand_name_or_null",
+        "model": "model_name_or_null",
+        "year": number_or_null,
+        "fuel_type": "fuel_type_or_null",
+        "condition": "condition_or_null"
+    }},
+    "next_step": "collecting_info" | "showing_valuation",
+    "response": "natural response text to send to user",
+    "update_state": {{
+        "brand": "brand_or_null",
+        "model": "model_or_null",
+        "year": number_or_null,
+        "fuel_type": "fuel_type_or_null",
+        "condition": "condition_or_null"
+    }},
+    "reasoning": "brief explanation of your decision"
+}}"""
 
-Important:
-- Brand must exactly match one from: {available_brands}
-- Fuel type must match one from: {available_fuel_types}
-- Year should be between 1990 and current year
-- Condition should be one of: excellent, very good, good, average, fair, poor
-- If user says "change" or "different", intent is "changing_criteria"
-- Be smart about understanding user's intent even if they don't use exact words
-"""
-    
+    elif current_step == "showing_valuation":
+        valuation_result = collected_data.get("valuation_result")
+        system_prompt = f"""You are an intelligent car valuation assistant showing valuation results.
+
+CURRENT SITUATION:
+- Step: Showing valuation result
+- Valuation shown for: {collected_brand} {collected_model} ({collected_year})
+- Valuation result: {json.dumps(valuation_result, indent=2) if valuation_result else 'Not available'}
+
+USER'S MESSAGE: "{message}"
+
+YOUR TASK:
+1. Understand what the user wants:
+   - Value another car → action: "value_another"
+   - Ask questions → action: "answer_question"
+   - Change criteria → action: "reset_criteria"
+2. Generate a natural, helpful response
+3. Determine next step
+
+THINK STEP BY STEP:
+- What is the user trying to do?
+- How should I respond?
+
+Return your analysis as JSON with these exact keys:
+{{
+    "action": "value_another" | "answer_question" | "reset_criteria",
+    "extracted_data": {{}},
+    "next_step": "collecting_info" | "showing_valuation",
+    "response": "natural response text",
+    "update_state": {{}},
+    "reasoning": "brief explanation"
+}}"""
+
+    else:
+        system_prompt = f"""You are an intelligent car valuation assistant. Analyze the user's message and determine the appropriate action.
+
+CURRENT SITUATION:
+- Step: {current_step}
+- Context: {json.dumps(conversation_context, indent=2)}
+
+USER'S MESSAGE: "{message}"
+
+Think about what the user wants and provide a natural response. Return JSON with action, response, and next_step."""
+
     payload = {
         "contents": [
             {
                 "role": "user",
-                "parts": [{"text": prompt}]
+                "parts": [{"text": system_prompt}]
             }
         ],
         "generationConfig": {
@@ -152,20 +205,41 @@ Important:
     
     try:
         parsed = json.loads(candidate_text)
-        
-        return {
-            "extracted_brand": parsed.get("extracted_brand"),
-            "extracted_model": parsed.get("extracted_model"),
-            "extracted_year": parsed.get("extracted_year"),
-            "extracted_fuel_type": parsed.get("extracted_fuel_type"),
-            "extracted_condition": parsed.get("extracted_condition"),
-            "user_intent": parsed.get("user_intent", "unknown"),
-            "needs_clarification": parsed.get("needs_clarification", False),
-            "clarification_question": parsed.get("clarification_question"),
-            "confidence": parsed.get("confidence", 0.0),
-        }
+        return parsed
     except json.JSONDecodeError as exc:
         raise CarValuationAnalysisError("Failed to parse Gemini response as JSON") from exc
+
+
+# Keep old function names for backward compatibility
+async def analyze_valuation_message(
+    message: str,
+    conversation_context: Dict[str, Any],
+    available_brands: list,
+    available_fuel_types: list,
+    **kwargs
+) -> Dict[str, Any]:
+    """Legacy function - redirects to process_valuation_message."""
+    result = await process_valuation_message(
+        message=message,
+        conversation_context=conversation_context,
+        available_brands=available_brands,
+        available_fuel_types=available_fuel_types,
+        **kwargs
+    )
+    
+    # Convert to old format for backward compatibility
+    extracted_data = result.get("extracted_data", {})
+    return {
+        "extracted_brand": extracted_data.get("brand"),
+        "extracted_model": extracted_data.get("model"),
+        "extracted_year": extracted_data.get("year"),
+        "extracted_fuel_type": extracted_data.get("fuel_type"),
+        "extracted_condition": extracted_data.get("condition"),
+        "user_intent": result.get("action", "unknown"),
+        "needs_clarification": result.get("action") == "collect_info",
+        "clarification_question": result.get("response") if result.get("action") == "collect_info" else None,
+        "confidence": 0.9,
+    }
 
 
 async def generate_valuation_response(
@@ -174,115 +248,18 @@ async def generate_valuation_response(
     analysis_result: Dict[str, Any],
     available_brands: list,
     available_fuel_types: list,
-    *,
-    model: Optional[str] = None,
-    timeout: float = 12.0,
-    client: Optional[httpx.AsyncClient] = None,
+    **kwargs
 ) -> str:
-    """Generate a human-like, contextual response for the car valuation flow."""
-    api_key = os.getenv("GOOGLE_API_KEY")
-    if not api_key:
-        raise ResponseGenerationError("GOOGLE_API_KEY is not configured")
+    """Legacy function - now uses the response from process_valuation_message."""
+    if "response" in analysis_result:
+        return analysis_result["response"]
     
-    resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
-    url = _API_URL_TEMPLATE.format(model=resolved_model)
+    result = await process_valuation_message(
+        message=message,
+        conversation_context=conversation_context,
+        available_brands=available_brands,
+        available_fuel_types=available_fuel_types,
+        **kwargs
+    )
     
-    current_step = conversation_context.get("step", "collecting_info")
-    collected_brand = conversation_context.get("data", {}).get("brand")
-    collected_model = conversation_context.get("data", {}).get("model")
-    collected_year = conversation_context.get("data", {}).get("year")
-    collected_fuel_type = conversation_context.get("data", {}).get("fuel_type")
-    collected_condition = conversation_context.get("data", {}).get("condition")
-    
-    # Build context-aware prompt
-    if current_step == "collecting_info":
-        system_prompt = f"""You are a friendly and professional car valuation assistant helping a customer get their car valued.
-
-Current situation:
-- You're collecting information: Brand, Model, Year, Fuel Type, and Condition
-- Already collected: Brand={collected_brand or 'Not yet'}, Model={collected_model or 'Not yet'}, Year={collected_year or 'Not yet'}, Fuel Type={collected_fuel_type or 'Not yet'}, Condition={collected_condition or 'Not yet'}
-- Available brands: {', '.join(available_brands)}
-- Available fuel types: {', '.join(available_fuel_types)}
-
-User's message: "{message}"
-Analysis: {analysis_result['user_intent']}
-
-Your task:
-1. Acknowledge what the user said in a warm, human way
-2. If they provided information (brand/model/year/fuel/condition), confirm it enthusiastically
-3. Ask for the NEXT missing piece of information naturally
-4. Be conversational, friendly, and helpful - like a real car valuation expert
-5. Keep it brief (2-3 sentences max)
-6. Use emojis sparingly but naturally
-
-Generate a natural, human-like response:"""
-    
-    elif current_step == "showing_valuation":
-        system_prompt = f"""You are a friendly car valuation assistant showing valuation results.
-
-User's message: "{message}"
-Analysis: {analysis_result['user_intent']}
-
-Your task:
-- If they want to value another car, be helpful and supportive
-- If they have questions, answer them clearly
-- Be warm, professional, and human-like
-- Keep it brief (2-3 sentences max)
-
-Generate a natural response:"""
-    
-    else:
-        system_prompt = f"""You are a friendly car valuation assistant. User said: "{message}". Respond naturally and helpfully."""
-    
-    payload = {
-        "contents": [
-            {
-                "role": "user",
-                "parts": [{"text": system_prompt}]
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.7,
-            "topP": 0.95,
-            "topK": 40,
-            "maxOutputTokens": 200,
-        },
-    }
-    
-    request_context = {
-        "method": "POST",
-        "url": url,
-        "params": {"key": api_key},
-        "headers": {"Content-Type": "application/json"},
-        "json": payload,
-        "timeout": timeout,
-    }
-    
-    try:
-        if client:
-            response = await client.request(**request_context)
-        else:
-            async with httpx.AsyncClient() as local_client:
-                response = await local_client.request(**request_context)
-    except httpx.RequestError as exc:
-        raise ResponseGenerationError("Failed to reach Gemini API") from exc
-    
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        raise ResponseGenerationError(
-            f"Gemini API request failed with status {exc.response.status_code}"
-        ) from exc
-    
-    payload = response.json()
-    try:
-        generated_text = (
-            payload["candidates"][0]["content"]["parts"][0]["text"]
-        ).strip()
-    except (KeyError, IndexError, TypeError) as exc:
-        raise ResponseGenerationError(
-            "Gemini API returned an unexpected response structure"
-        ) from exc
-    
-    return generated_text
-
+    return result.get("response", "I'm here to help you value your car! How can I assist you?")

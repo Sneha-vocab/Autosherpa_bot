@@ -96,6 +96,44 @@ class CarDatabase:
             rows = await conn.fetch("SELECT DISTINCT type FROM cars WHERE type IS NOT NULL ORDER BY type")
             return [row['type'] for row in rows if row['type']]
     
+    async def count_cars(
+        self,
+        brand: Optional[str] = None,
+        car_type: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None
+    ) -> int:
+        """Count total number of cars matching the criteria."""
+        await self.connect()
+        
+        query = "SELECT COUNT(*) FROM cars WHERE status = 'available'"
+        params = []
+        param_count = 0
+        
+        if brand:
+            param_count += 1
+            query += f" AND LOWER(brand) = LOWER(${param_count})"
+            params.append(brand)
+        
+        if car_type:
+            param_count += 1
+            query += f" AND LOWER(type) = LOWER(${param_count})"
+            params.append(car_type)
+        
+        if min_price:
+            param_count += 1
+            query += f" AND price >= ${param_count}"
+            params.append(min_price)
+        
+        if max_price:
+            param_count += 1
+            query += f" AND price <= ${param_count}"
+            params.append(max_price)
+        
+        async with self._pool.acquire() as conn:
+            count = await conn.fetchval(query, *params)
+            return count or 0
+    
     async def search_cars(
         self,
         brand: Optional[str] = None,
@@ -175,7 +213,9 @@ class CarDatabase:
         car_id: int,
         has_dl: bool,
         location_type: str,  # "showroom" or "home"
-        preferred_date: Optional[str] = None
+        pickup_address: Optional[str] = None,
+        preferred_date: Optional[str] = None,
+        time_slot: Optional[str] = None
     ) -> int:
         """Create a test drive booking."""
         await self.connect()
@@ -198,12 +238,44 @@ class CarDatabase:
         random_suffix = random.randint(1000, 9999)
         confirmation_id = f"TD{timestamp}{random_suffix}"
         
+        # Set default booking_date (tomorrow if not provided)
+        # Convert to date object (asyncpg requires date object, not string)
+        from datetime import timedelta, date
+        if preferred_date:
+            # If preferred_date is a string, parse it to date object
+            if isinstance(preferred_date, str):
+                try:
+                    booking_date = datetime.strptime(preferred_date, '%Y-%m-%d').date()
+                except ValueError:
+                    # Try other common formats
+                    try:
+                        booking_date = datetime.strptime(preferred_date, '%Y/%m/%d').date()
+                    except ValueError:
+                        # Default to tomorrow if parsing fails
+                        booking_date = (datetime.now() + timedelta(days=1)).date()
+            elif isinstance(preferred_date, date):
+                booking_date = preferred_date
+            else:
+                # Default to tomorrow if invalid type
+                booking_date = (datetime.now() + timedelta(days=1)).date()
+        else:
+            booking_date = (datetime.now() + timedelta(days=1)).date()
+        
+        # Set default time_slot if not provided
+        if not time_slot:
+            time_slot = "10:00 AM - 12:00 PM"
+        
+        notes_parts = [f"Has DL: {'Yes' if has_dl else 'No'}"]
+        if location_type == "home" and pickup_address:
+            notes_parts.append(f"Home pickup: {pickup_address}")
+        notes = " | ".join(notes_parts)
+        
         async with self._pool.acquire() as conn:
             booking_id = await conn.fetchval(
                 """
                 INSERT INTO test_drive_bookings 
-                (confirmation_id, customer_name, customer_phone, vehicle_id, car_name, location, status, notes, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+                (confirmation_id, customer_name, customer_phone, vehicle_id, car_name, booking_date, time_slot, location, status, notes, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())
                 RETURNING id
                 """,
                 confirmation_id,
@@ -211,9 +283,11 @@ class CarDatabase:
                 phone_number,  # customer_phone
                 str(car_id),  # vehicle_id (character varying)
                 car_name,  # car_name
+                booking_date,  # booking_date (date object, not string)
+                time_slot,  # time_slot (required, defaults to "10:00 AM - 12:00 PM")
                 location_type,  # location
-                'pending',  # status
-                f"Has DL: {has_dl}" if has_dl else "No DL provided"  # notes (store has_dl info here)
+                'confirmed',  # status (valid values: confirmed, completed, cancelled, no_show)
+                notes  # notes (store DL info and optional pickup address)
             )
             return booking_id
     

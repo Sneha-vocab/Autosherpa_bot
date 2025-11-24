@@ -7,8 +7,7 @@ from conversation_state import conversation_manager, ConversationState
 from database import car_db, Car
 from intent_service import generate_response
 from emi_analyzer import (
-    analyze_emi_message,
-    generate_emi_response,
+    process_emi_message,
     EMIAnalysisError,
 )
 
@@ -201,13 +200,14 @@ async def handle_emi_flow(
     message: str,
     intent_result: Any
 ) -> str:
-    """Handle the EMI calculation flow with intelligent message analysis."""
+    """Handle the EMI calculation flow using AI-driven system prompts."""
     state = conversation_manager.get_state(user_id)
     
-    # Check for exit/back to main menu
+    # Check for exit/back to main menu (whole word match only)
     message_lower = message.lower().strip()
     exit_keywords = ["back", "menu", "main menu", "exit", "cancel", "quit", "stop", "done"]
-    if any(keyword in message_lower for keyword in exit_keywords):
+    exit_pattern = r'\b(?:' + '|'.join(re.escape(kw) for kw in exit_keywords) + r')\b'
+    if re.search(exit_pattern, message_lower):
         conversation_manager.clear_state(user_id)
         return (
             "Sure! How can I help you today? 😊\n\n"
@@ -223,457 +223,205 @@ async def handle_emi_flow(
     available_brands = await get_brands_from_db()
     
     # Initialize flow if not already started
+    # If switching from another flow, clear old state first (except if coming from browse_car with selected_car)
     if state is None or state.flow_name != "emi":
-        # Check if user has a selected car from browse flow
-        # Note: This is handled by browse_car_flow when transitioning, but we check here too
+        # Check if car was passed from browse flow before clearing
         selected_car = None
+        if state is not None:
+            if state.flow_name == "browse_car":
+                # Preserve selected_car when switching from browse_car
+                selected_car = state.data.get("selected_car")
+                print(f"🔄 [emi_flow] Switching from browse_car to emi - preserving selected_car if available")
+            else:
+                # Clear old state when switching from other flows
+                print(f"🔄 [emi_flow] Switching from {state.flow_name} to emi - clearing old state")
+                conversation_manager.clear_state(user_id)
         
-        # Use intelligent analysis to extract information
-        try:
-            analysis = await analyze_emi_message(
-                message=message,
-                conversation_context={"step": "selecting_car", "data": {"selected_car": selected_car}},
-                available_brands=available_brands,
+        # Create fresh state for emi flow
+        conversation_manager.set_state(
+            user_id,
+            ConversationState(
+                user_id=user_id,
+                flow_name="emi",
+                step="down_payment" if selected_car else "selecting_car",
+                data={
+                    "selected_car": selected_car,
+                    "down_payment": None,
+                    "tenure": None,
+                }
             )
+        )
+        state = conversation_manager.get_state(user_id)
+        print(f"🔵 [emi_flow] State after init: flow={state.flow_name if state else 'None'}, step={state.step if state else 'None'}, data_keys={list(state.data.keys()) if state and state.data else []}")
+    
+    # Get available cars if in selecting_car step
+    available_cars = None
+    if state.step == "selecting_car":
+        # Could get cars from browse flow or search
+        pass
+    
+    # Use AI to process the message and make decisions
+    try:
+        ai_result = await process_emi_message(
+            message=message,
+            conversation_context={
+                "step": state.step,
+                "data": state.data
+            },
+            available_cars=available_cars,
+        )
+        
+        action = ai_result.get("action")
+        extracted_data = ai_result.get("extracted_data", {})
+        next_step = ai_result.get("next_step")
+        update_state = ai_result.get("update_state", {})
+        ai_response = ai_result.get("response", "")
+        
+        print(f"🤖 [emi_flow] AI Decision - Action: {action}, Next Step: {next_step}")
+        
+        # Execute action based on AI's decision
+        if action == "select_car":
+            # AI determined user selected a car
+            car_number = extracted_data.get("car_number")
+            # Note: In EMI flow, car is usually passed from browse flow
+            # This action would be used if we show cars in EMI flow
+            if update_state.get("selected_car"):
+                conversation_manager.update_data(user_id, **update_state)
+                conversation_manager.update_state(user_id, step="down_payment")
+                return ai_response if ai_response else "Great! Now let's calculate your EMI. What's your down payment amount?"
+        
+        elif action == "browse_cars":
+            # AI determined user wants to browse cars - check if confirmation needed
+            needs_confirmation = ai_result.get("needs_confirmation", False)
+            pending_switch = state.pending_flow_switch
             
-            # Initialize state
-            conversation_manager.set_state(
-                user_id,
-                ConversationState(
-                    user_id=user_id,
-                    flow_name="emi",
-                    step="selecting_car",
-                    data={
-                        "selected_car": selected_car,
-                        "down_payment": None,
-                        "tenure": None,
+            # Check if we're waiting for confirmation
+            if pending_switch and pending_switch.get("target_flow") == "browse_car":
+                # User is responding to confirmation
+                message_lower = message.lower().strip()
+                if any(word in message_lower for word in ["yes", "yep", "yeah", "sure", "ok", "okay", "confirm", "proceed"]):
+                    # User confirmed - proceed with switch
+                    conversation_manager.clear_state(user_id)
+                    from browse_car_flow import handle_browse_car_flow
+                    return await handle_browse_car_flow(user_id, "I want to browse cars", None)
+                elif any(word in message_lower for word in ["no", "nope", "cancel", "back", "stay"]):
+                    # User declined - clear pending switch and continue in current flow
+                    conversation_manager.update_state(user_id, pending_flow_switch=None)
+                    return "No problem! We'll stay here. To calculate EMI, please select a car first. You can browse cars or tell me the brand and model."
+                else:
+                    # Unclear response - ask again
+                    return pending_switch.get("confirmation_message", "Would you like to browse cars first? (Yes/No)")
+            
+            # Check if confirmation is needed
+            if needs_confirmation:
+                # Store pending switch and ask for confirmation
+                confirmation_msg = ai_result.get("confirmation_message") or (
+                    "I see you mentioned browsing cars. Would you like to switch to browsing cars now?\n\n"
+                    "Please reply with 'Yes' to browse cars, or 'No' to continue with EMI calculation."
+                )
+                conversation_manager.update_state(
+                    user_id,
+                    pending_flow_switch={
+                        "target_flow": "browse_car",
+                        "target_message": message,
+                        "confirmation_message": confirmation_msg
                     }
                 )
-            )
+                return confirmation_msg
             
-            # If car already selected, move to down payment
-            if selected_car:
-                # Update state to down_payment step
-                conversation_manager.update_state(user_id, step="down_payment")
-                conversation_manager.update_data(user_id, selected_car=selected_car)
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={"step": "down_payment", "data": {"selected_car": selected_car}},
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    car_price = selected_car.get("price", 0)
-                    return (
-                        f"Great! I see you've selected the *{selected_car.get('brand', 'N/A')} {selected_car.get('model', 'N/A')}* 🚗\n\n"
-                        f"Car Price: ₹{car_price:,.0f}\n\n"
-                        f"To calculate your EMI, I need to know:\n"
-                        f"💵 What's your down payment amount? (in rupees or lakhs)"
-                    )
-            else:
-                # No car selected, need to search or select
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={"step": "selecting_car", "data": {}},
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return (
-                        "Great! I'd be happy to help you calculate EMI for your car! 💰🚗\n\n"
-                        "To get started, please:\n"
-                        "1️⃣ Browse and select a car first, OR\n"
-                        "2️⃣ Tell me which car you're interested in (brand and model)\n\n"
-                        "Which option would you prefer?"
-                    )
+            # No confirmation needed - proceed with switch
+            conversation_manager.clear_state(user_id)
+            from browse_car_flow import handle_browse_car_flow
+            return await handle_browse_car_flow(user_id, "I want to browse cars", None)
         
-        except EMIAnalysisError as e:
-            print(f"Analysis error: {e}")
-            # Fallback
-            conversation_manager.set_state(
-                user_id,
-                ConversationState(
-                    user_id=user_id,
-                    flow_name="emi",
-                    step="selecting_car",
-                    data={}
-                )
-            )
-            return (
-                "Great! I'd be happy to help you calculate EMI! 💰\n\n"
-                "Please browse and select a car first, or tell me which car you're interested in."
-            )
-        except Exception as e:
-            print(f"Error initializing EMI flow: {e}")
-            conversation_manager.set_state(
-                user_id,
-                ConversationState(
-                    user_id=user_id,
-                    flow_name="emi",
-                    step="selecting_car",
-                    data={}
-                )
-            )
-            return (
-                "Great! I'd be happy to help you calculate EMI! 💰\n\n"
-                "Please browse and select a car first, or tell me which car you're interested in."
-            )
-    
-    # Continue based on current step
-    state = conversation_manager.get_state(user_id)
-    
-    if state.step == "selecting_car":
-        # User needs to select a car
-        try:
-            analysis = await analyze_emi_message(
-                message=message,
-                conversation_context={
-                    "step": state.step,
-                    "data": state.data
-                },
-                available_brands=available_brands,
-            )
+        elif action == "collect_tenure":
+            # AI determined down payment collected, show tenure options
+            down_payment = update_state.get("down_payment") or extracted_data.get("down_payment") or state.data.get("down_payment")
+            selected_car = state.data.get("selected_car")
             
-            # Check if user wants to browse
-            message_lower = message.lower()
-            if "browse" in message_lower or "search" in message_lower or "find" in message_lower:
-                return (
-                    "Perfect! Let's browse cars first. 🚗\n\n"
-                    "Please use the browse car feature to select a car, then we can calculate the EMI!"
-                )
+            if not selected_car:
+                return "I don't see a selected car. Please select a car first."
             
-            # Try to extract car info or search
-            # For now, guide user to browse
-            try:
-                response = await generate_emi_response(
-                    message=message,
-                    conversation_context={
-                        "step": state.step,
-                        "data": state.data
-                    },
-                    analysis_result=analysis,
-                    available_brands=available_brands,
-                )
-                return response
-            except Exception as e:
-                print(f"Error generating response: {e}")
-                return (
-                    "To calculate EMI, I need you to select a car first. 🚗\n\n"
-                    "Would you like to:\n"
-                    "1️⃣ Browse available cars\n"
-                    "2️⃣ Tell me the car brand and model\n\n"
-                    "Which option do you prefer?"
-                )
-        
-        except EMIAnalysisError as e:
-            print(f"Analysis error in selecting_car: {e}")
-            return (
-                "To calculate EMI, please first browse and select a car, or tell me which car you're interested in."
-            )
-        except Exception as e:
-            print(f"Error in selecting_car step: {e}")
-            return (
-                "To calculate EMI, please first browse and select a car, or tell me which car you're interested in."
-            )
-    
-    elif state.step == "down_payment":
-        # Collecting down payment
-        selected_car = state.data.get("selected_car")
-        
-        if not selected_car:
-            # Car not selected, go back
-            conversation_manager.update_state(user_id, step="selecting_car")
-            return "I don't see a selected car. Please select a car first."
-        
-        try:
-            analysis = await analyze_emi_message(
-                message=message,
-                conversation_context={
-                    "step": state.step,
-                    "data": state.data
-                },
-                available_brands=available_brands,
-            )
-            
-            # Extract down payment
-            down_payment = analysis.get("extracted_down_payment")
             if not down_payment:
-                down_payment = extract_down_payment_from_message(message)
+                conversation_manager.update_data(user_id, **update_state)
+                return ai_response if ai_response else "What's your down payment amount?"
             
-            # Handle change intent
-            user_intent = analysis.get("user_intent", "").lower()
-            if "changing_criteria" in user_intent or "change" in message.lower():
-                conversation_manager.update_state(user_id, step="selecting_car")
-                conversation_manager.update_data(user_id, selected_car=None, down_payment=None)
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={"step": "selecting_car", "data": {}},
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                return "No problem! Let's start over. Please select a car first."
+            # Validate down payment
+            car_price = selected_car.get("price", 0)
+            if down_payment >= car_price:
+                return f"Your down payment of ₹{down_payment:,.0f} is more than the car price of ₹{car_price:,.0f}. Please enter a lower amount."
             
-            if down_payment:
-                car_price = selected_car.get("price", 0)
-                
-                # Validate down payment
-                if down_payment >= car_price:
-                    return (
-                        f"Your down payment of ₹{down_payment:,.0f} is more than the car price of ₹{car_price:,.0f}. "
-                        f"Please enter a lower down payment amount."
-                    )
-                elif down_payment < 0:
-                    return "Please enter a valid down payment amount (greater than 0)."
-                
-                # Store down payment and show EMI options
-                conversation_manager.update_data(user_id, down_payment=down_payment)
-                conversation_manager.update_state(user_id, step="selecting_tenure")
-                
-                return format_emi_options(selected_car, down_payment)
-            else:
-                # Ask for down payment
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": state.data
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    car_price = selected_car.get("price", 0)
-                    return (
-                        f"Perfect! The car price is ₹{car_price:,.0f}. 💰\n\n"
-                        f"What's your down payment amount? (You can specify in rupees or lakhs, e.g., '2 lakh' or '200000')"
-                    )
+            conversation_manager.update_data(user_id, down_payment=down_payment, **update_state)
+            conversation_manager.update_state(user_id, step="selecting_tenure")
+            
+            return format_emi_options(selected_car, down_payment)
         
-        except EMIAnalysisError as e:
-            print(f"Analysis error in down_payment: {e}")
-            # Fallback extraction
-            down_payment = extract_down_payment_from_message(message)
-            if down_payment:
-                car_price = selected_car.get("price", 0)
-                if down_payment >= car_price:
-                    return f"Down payment cannot be more than car price. Please enter a lower amount."
-                conversation_manager.update_data(user_id, down_payment=down_payment)
-                conversation_manager.update_state(user_id, step="selecting_tenure")
-                return format_emi_options(selected_car, down_payment)
-            else:
-                car_price = selected_car.get("price", 0)
-                return f"What's your down payment amount? (Car price: ₹{car_price:,.0f})"
-        except Exception as e:
-            print(f"Error in down_payment step: {e}")
-            # Fallback extraction
-            down_payment = extract_down_payment_from_message(message)
-            if down_payment:
-                car_price = selected_car.get("price", 0)
-                if down_payment >= car_price:
-                    return f"Down payment cannot be more than car price. Please enter a lower amount."
-                conversation_manager.update_data(user_id, down_payment=down_payment)
-                conversation_manager.update_state(user_id, step="selecting_tenure")
-                return format_emi_options(selected_car, down_payment)
-            else:
-                car_price = selected_car.get("price", 0)
-                return f"What's your down payment amount? (Car price: ₹{car_price:,.0f})"
-    
-    elif state.step == "selecting_tenure":
-        # User selecting tenure
-        selected_car = state.data.get("selected_car")
-        down_payment = state.data.get("down_payment")
-        
-        if not selected_car or not down_payment:
-            conversation_manager.update_state(user_id, step="down_payment")
-            return "I need the car and down payment information. Let's start over."
-        
-        try:
-            analysis = await analyze_emi_message(
-                message=message,
-                conversation_context={
-                    "step": state.step,
-                    "data": state.data
-                },
-                available_brands=available_brands,
-            )
+        elif action == "calculate_emi":
+            # AI determined tenure selected, calculate EMI
+            tenure = update_state.get("tenure") or extracted_data.get("tenure") or state.data.get("tenure")
+            selected_car = state.data.get("selected_car")
+            down_payment = state.data.get("down_payment")
             
-            # Extract tenure
-            tenure = analysis.get("extracted_tenure")
+            if not selected_car or not down_payment:
+                return "I need the car and down payment information. Let's start over."
             
-            # Also check if user selected a number (could be tenure option)
-            message_lower = message.lower().strip()
-            if not tenure:
-                # Try to extract number
+            if not tenure or tenure not in EMI_TENURE_OPTIONS:
+                # Try to extract from message
                 try:
-                    number = int(message_lower)
-                    if number in EMI_TENURE_OPTIONS:
-                        tenure = number
+                    tenure = int(message.lower().strip())
+                    if tenure not in EMI_TENURE_OPTIONS:
+                        return f"Please select a valid tenure: {', '.join(map(str, EMI_TENURE_OPTIONS))} months"
                 except ValueError:
-                    pass
+                    return f"Please select a tenure from: {', '.join(map(str, EMI_TENURE_OPTIONS))} months"
             
-            # Handle change intent
-            user_intent = analysis.get("user_intent", "").lower()
-            if "changing_criteria" in user_intent or "change" in message.lower():
+            # Calculate EMI
+            car_price = selected_car.get("price", 0)
+            loan_amount = car_price - down_payment
+            
+            if loan_amount <= 0:
+                return f"Your down payment of ₹{down_payment:,.0f} is equal to or more than the car price. No loan needed! 🎉"
+            
+            emi_data = calculate_emi(loan_amount, DEFAULT_INTEREST_RATE, tenure)
+            
+            conversation_manager.update_data(user_id, tenure=tenure, emi_data=emi_data, **update_state)
+            conversation_manager.update_state(user_id, step="showing_emi")
+            
+            return format_emi_result(selected_car, down_payment, tenure, emi_data)
+        
+        elif action == "collect_down_payment":
+            # AI determined we need to collect down payment
+            if update_state:
+                conversation_manager.update_data(user_id, **update_state)
+            
+            return ai_response if ai_response else "What's your down payment amount? (in rupees or lakhs)"
+        
+        elif action == "calculate_another" or action == "change_parameters":
+            # AI determined user wants to restart or change
+            if action == "calculate_another":
+                conversation_manager.update_state(user_id, step="selecting_car")
+                conversation_manager.update_data(user_id, selected_car=None, down_payment=None, tenure=None, emi_data=None)
+            else:
                 conversation_manager.update_state(user_id, step="down_payment")
-                conversation_manager.update_data(user_id, tenure=None)
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={"step": "down_payment", "data": state.data},
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                return "No problem! What down payment amount would you like to use?"
+                conversation_manager.update_data(user_id, tenure=None, emi_data=None)
             
-            if tenure and tenure in EMI_TENURE_OPTIONS:
-                # Calculate and show EMI
-                car_price = selected_car.get("price", 0)
-                loan_amount = car_price - down_payment
-                
-                emi_data = calculate_emi(loan_amount, DEFAULT_INTEREST_RATE, tenure)
-                
-                # Store results
-                conversation_manager.update_data(user_id, tenure=tenure, emi_data=emi_data)
-                conversation_manager.update_state(user_id, step="showing_emi")
-                
-                return format_emi_result(selected_car, down_payment, tenure, emi_data)
-            else:
-                # Invalid tenure
-                try:
-                    response = await generate_emi_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": state.data
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return (
-                        f"Please select a valid tenure option: {', '.join(map(str, EMI_TENURE_OPTIONS))} months\n\n"
-                        f"Or type 'change' to modify your down payment."
-                    )
-        
-        except EMIAnalysisError as e:
-            print(f"Analysis error in selecting_tenure: {e}")
-            # Fallback
-            try:
-                tenure = int(message_lower)
-                if tenure in EMI_TENURE_OPTIONS:
-                    car_price = selected_car.get("price", 0)
-                    loan_amount = car_price - down_payment
-                    emi_data = calculate_emi(loan_amount, DEFAULT_INTEREST_RATE, tenure)
-                    conversation_manager.update_data(user_id, tenure=tenure, emi_data=emi_data)
-                    conversation_manager.update_state(user_id, step="showing_emi")
-                    return format_emi_result(selected_car, down_payment, tenure, emi_data)
-            except ValueError:
-                pass
-            except Exception as e:
-                print(f"Error calculating EMI: {e}")
-            
-            return (
-                f"Please select a tenure from the options: {', '.join(map(str, EMI_TENURE_OPTIONS))} months"
-            )
-        except Exception as e:
-            print(f"Error in selecting_tenure step: {e}")
-            # Fallback
-            try:
-                tenure = int(message_lower)
-                if tenure in EMI_TENURE_OPTIONS:
-                    car_price = selected_car.get("price", 0)
-                    loan_amount = car_price - down_payment
-                    emi_data = calculate_emi(loan_amount, DEFAULT_INTEREST_RATE, tenure)
-                    conversation_manager.update_data(user_id, tenure=tenure, emi_data=emi_data)
-                    conversation_manager.update_state(user_id, step="showing_emi")
-                    return format_emi_result(selected_car, down_payment, tenure, emi_data)
-            except (ValueError, Exception) as e:
-                print(f"Error processing tenure: {e}")
-            
-            return (
-                f"Please select a tenure from the options: {', '.join(map(str, EMI_TENURE_OPTIONS))} months"
-            )
-    
-    elif state.step == "showing_emi":
-        # Handle post-EMI actions
-        message_lower = message.lower().strip()
-        
-        if "1" in message_lower or "another" in message_lower or "new" in message_lower or "calculate another" in message_lower:
-            # Calculate for another car
-            conversation_manager.update_state(user_id, step="selecting_car")
-            conversation_manager.update_data(user_id, selected_car=None, down_payment=None, tenure=None, emi_data=None)
-            return "Great! Let's calculate EMI for another car! 🚗💰\n\nPlease select a car first."
-        
-        elif "2" in message_lower or "change" in message_lower or "modify" in message_lower:
-            # Change down payment or tenure
-            conversation_manager.update_state(user_id, step="down_payment")
-            conversation_manager.update_data(user_id, tenure=None, emi_data=None)
-            return "No problem! What down payment amount would you like to use?"
-        
-        elif "3" in message_lower or "information" in message_lower or "details" in message_lower or "more" in message_lower:
-            # More information
-            emi_data = state.data.get("emi_data", {})
-            if emi_data:
-                return (
-                    f"*EMI Details:*\n\n"
-                    f"• Interest Rate: {DEFAULT_INTEREST_RATE}% per annum\n"
-                    f"• Monthly Interest Rate: {DEFAULT_INTEREST_RATE/12:.2f}%\n"
-                    f"• Calculation Method: Standard EMI formula\n\n"
-                    f"*Note:* Final EMI may vary based on:\n"
-                    f"• Your credit score\n"
-                    f"• Bank policies\n"
-                    f"• Current market rates\n"
-                    f"• Additional charges\n\n"
-                    f"For exact EMI, please contact our finance team!"
-                )
-            else:
-                return "I don't have the EMI details. Let's calculate again!"
+            return ai_response if ai_response else "No problem! Let's start over. What's your down payment amount?"
         
         else:
-            # Generate intelligent response
-            try:
-                analysis = await analyze_emi_message(
-                    message=message,
-                    conversation_context={
-                        "step": state.step,
-                        "data": state.data
-                    },
-                    available_brands=available_brands,
-                )
-                
-                response = await generate_emi_response(
-                    message=message,
-                    conversation_context={
-                        "step": state.step,
-                        "data": state.data
-                    },
-                    analysis_result=analysis,
-                    available_brands=available_brands,
-                )
-                return response
-            except EMIAnalysisError as e:
-                print(f"Analysis error in showing_emi: {e}")
-                return "Would you like to:\n1️⃣ Calculate EMI for another car\n2️⃣ Change down payment or tenure\n3️⃣ Get more information"
-            except Exception as e:
-                print(f"Error generating response: {e}")
-                return "Would you like to:\n1️⃣ Calculate EMI for another car\n2️⃣ Change down payment or tenure\n3️⃣ Get more information"
+            # Default: use AI response and update state
+            if update_state:
+                conversation_manager.update_data(user_id, **update_state)
+            if next_step:
+                conversation_manager.update_state(user_id, step=next_step)
+            
+            return ai_response if ai_response else "I'm here to help you calculate EMI! How can I assist you?"
     
-    return "I'm not sure how to help with that. Could you please rephrase?"
+    except EMIAnalysisError as e:
+        print(f"❌ [emi_flow] Analysis error: {e}")
+        return "I'm having trouble understanding that. Could you please rephrase? I'm here to help you calculate EMI! 💰"
+    
+    except Exception as e:
+        print(f"❌ [emi_flow] Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        return "I encountered an unexpected issue. Please try again or contact us directly. I'm here to help you calculate EMI! 💰"
 

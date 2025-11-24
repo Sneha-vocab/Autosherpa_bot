@@ -7,8 +7,7 @@ from conversation_state import conversation_manager, ConversationState
 from database import car_db
 from intent_service import generate_response
 from car_valuation_analyzer import (
-    analyze_valuation_message,
-    generate_valuation_response,
+    process_valuation_message,
     CarValuationAnalysisError,
 )
 
@@ -267,13 +266,14 @@ async def handle_car_valuation_flow(
     message: str,
     intent_result: Any
 ) -> str:
-    """Handle the car valuation flow with intelligent message analysis."""
+    """Handle the car valuation flow using AI-driven system prompts."""
     state = conversation_manager.get_state(user_id)
     
-    # Check for exit/back to main menu
+    # Check for exit/back to main menu (whole word match only)
     message_lower = message.lower().strip()
     exit_keywords = ["back", "menu", "main menu", "exit", "cancel", "quit", "stop", "done"]
-    if any(keyword in message_lower for keyword in exit_keywords):
+    exit_pattern = r'\b(?:' + '|'.join(re.escape(kw) for kw in exit_keywords) + r')\b'
+    if re.search(exit_pattern, message_lower):
         conversation_manager.clear_state(user_id)
         return (
             "Sure! How can I help you today? 😊\n\n"
@@ -290,405 +290,128 @@ async def handle_car_valuation_flow(
     available_fuel_types = await get_fuel_types_from_db()
     
     # Initialize flow if not already started
+    # If switching from another flow, clear old state first
     if state is None or state.flow_name != "car_valuation":
-        # Use intelligent analysis to extract information
-        try:
-            analysis = await analyze_valuation_message(
-                message=message,
-                conversation_context={"step": "collecting_info", "data": {}},
-                available_brands=available_brands,
-                available_fuel_types=available_fuel_types,
+        if state is not None and state.flow_name != "car_valuation":
+            print(f"🔄 [car_valuation_flow] Switching from {state.flow_name} to car_valuation - clearing old state")
+            conversation_manager.clear_state(user_id)
+        # Create fresh state for car_valuation flow
+        conversation_manager.set_state(
+            user_id,
+            ConversationState(
+                user_id=user_id,
+                flow_name="car_valuation",
+                step="collecting_info",
+                data={}  # Ensure fresh empty data dictionary
             )
-            
-            # Extract information from analysis
-            brand = analysis.get("extracted_brand")
-            model = analysis.get("extracted_model")
-            year = analysis.get("extracted_year")
-            fuel_type = analysis.get("extracted_fuel_type")
-            condition = analysis.get("extracted_condition")
-            
-            # Initialize state
-            conversation_manager.set_state(
-                user_id,
-                ConversationState(
-                    user_id=user_id,
-                    flow_name="car_valuation",
-                    step="collecting_info",
-                    data={
-                        "brand": brand,
-                        "model": model,
-                        "year": year,
-                        "fuel_type": fuel_type,
-                        "condition": condition,
-                    }
-                )
-            )
-            
-            # Generate intelligent response based on analysis
-            try:
-                response = await generate_valuation_response(
-                    message=message,
-                    conversation_context={"step": "collecting_info", "data": {"brand": brand, "model": model, "year": year, "fuel_type": fuel_type, "condition": condition}},
-                    analysis_result=analysis,
-                    available_brands=available_brands,
-                    available_fuel_types=available_fuel_types,
-                )
-                return response
-            except Exception as e:
-                print(f"Error generating response: {e}")
-                # Fallback to simple response
-                if not brand:
-                    return "Great! I'd be happy to help you get your car valued! 🚗💰\n\nWhich brand is your car?"
-                elif not model:
-                    return f"Perfect! I see you have a {brand} car. That's great! 👍\n\nWhat's the model name?"
-                elif not year:
-                    return f"Excellent! So it's a {brand} {model}. 🎯\n\nWhat year was it manufactured?"
-                elif not fuel_type:
-                    return f"Got it! A {year} {brand} {model}. 📅\n\nWhat's the fuel type? (Petrol, Diesel, Electric, CNG, or Hybrid)"
-                elif not condition:
-                    return f"Perfect! So it's a {fuel_type} {brand} {model} from {year}. ⛽\n\nHow would you describe the condition? (Excellent, Very Good, Good, Average, Fair, or Poor)"
+        )
+        state = conversation_manager.get_state(user_id)
+        print(f"🔵 [car_valuation_flow] State after init: flow={state.flow_name if state else 'None'}, step={state.step if state else 'None'}, data_keys={list(state.data.keys()) if state and state.data else []}")
+    
+    # Use AI to process the message and make decisions
+    try:
+        ai_result = await process_valuation_message(
+            message=message,
+            conversation_context={
+                "step": state.step,
+                "data": state.data
+            },
+            available_brands=available_brands,
+            available_fuel_types=available_fuel_types,
+        )
         
-        except CarValuationAnalysisError as e:
-            print(f"Analysis error: {e}")
-            # Fallback to simple extraction
-            brand = await extract_brand_from_message(message)
-            year = extract_year_from_message(message)
-            condition = extract_condition_from_message(message)
+        action = ai_result.get("action")
+        extracted_data = ai_result.get("extracted_data", {})
+        next_step = ai_result.get("next_step")
+        update_state = ai_result.get("update_state", {})
+        ai_response = ai_result.get("response", "")
+        
+        print(f"🤖 [car_valuation_flow] AI Decision - Action: {action}, Next Step: {next_step}")
+        
+        # Execute action based on AI's decision
+        if action == "calculate_valuation":
+            # AI determined all info collected, calculate valuation
+            brand = update_state.get("brand") or state.data.get("brand")
+            model = update_state.get("model") or state.data.get("model") or "Unknown Model"
+            year = update_state.get("year") or state.data.get("year")
+            fuel_type = update_state.get("fuel_type") or state.data.get("fuel_type")
+            condition = update_state.get("condition") or state.data.get("condition")
             
-            conversation_manager.set_state(
-                user_id,
-                ConversationState(
-                    user_id=user_id,
-                    flow_name="car_valuation",
-                    step="collecting_info",
-                    data={"brand": brand, "model": None, "year": year, "fuel_type": None, "condition": condition}
+            # Validate required fields
+            if not brand or not year or not fuel_type or not condition:
+                conversation_manager.update_data(user_id, **update_state)
+                return ai_response if ai_response else "I need all the information to calculate the valuation. Please provide brand, year, fuel type, and condition."
+            
+            # Validate year
+            current_year = datetime.now().year
+            if year < 1990 or year > current_year:
+                return f"Please provide a valid year between 1990 and {current_year}."
+            
+            try:
+                valuation_data = await calculate_car_valuation(
+                    brand=brand,
+                    model=model,
+                    year=year,
+                    fuel_type=fuel_type,
+                    condition=condition
                 )
-            )
-            
-            if not brand:
-                return "Great! I'd be happy to help you get your car valued! 🚗💰\n\nWhich brand is your car?"
-            elif not year:
-                return f"Perfect! I see you have a {brand} car. What year was it manufactured?"
-            elif not condition:
-                return f"Got it! A {year} {brand}. How would you describe the condition?"
-    
-    # Continue based on current step
-    state = conversation_manager.get_state(user_id)
-    
-    if state.step == "collecting_info":
-        # Use intelligent analysis to understand user's message
-        try:
-            analysis = await analyze_valuation_message(
-                message=message,
-                conversation_context={
-                    "step": state.step,
-                    "data": state.data
-                },
-                available_brands=available_brands,
-                available_fuel_types=available_fuel_types,
-            )
-            
-            # Update criteria based on analysis
-            brand = analysis.get("extracted_brand") or state.data.get("brand")
-            model = analysis.get("extracted_model") or state.data.get("model")
-            year = analysis.get("extracted_year") or state.data.get("year")
-            fuel_type = analysis.get("extracted_fuel_type") or state.data.get("fuel_type")
-            condition = analysis.get("extracted_condition") or state.data.get("condition")
-            
-            # Handle special intents
-            user_intent = analysis.get("user_intent", "")
-            
-            if "changing_criteria" in user_intent.lower() or "change" in message.lower():
-                # User wants to change criteria
-                conversation_manager.update_state(user_id, step="collecting_info")
-                conversation_manager.update_data(user_id, brand=None, model=None, year=None, fuel_type=None, condition=None)
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={"step": "collecting_info", "data": {}},
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
+                
+                if not valuation_data or valuation_data.get("final_valuation") is None:
+                    return ai_response if ai_response else (
+                        "I encountered an issue calculating the valuation. "
+                        "Please try again or contact us for a detailed valuation."
                     )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return "No problem! Let's start fresh. What brand is your car?"
-            
-            # Update state with extracted information
+                
+                # Store valuation and update state
+                conversation_manager.update_data(user_id, valuation=valuation_data, **update_state)
+                conversation_manager.update_state(user_id, step="showing_valuation")
+                
+                return format_valuation_result(valuation_data, brand, model, year, fuel_type, condition)
+                
+            except Exception as e:
+                print(f"Error calculating valuation: {e}")
+                return f"I encountered an issue calculating the valuation. Please try again later. Error: {str(e)}"
+        
+        elif action == "reset_criteria" or action == "value_another":
+            # AI determined user wants to reset/start over
+            conversation_manager.update_state(user_id, step="collecting_info")
             conversation_manager.update_data(
                 user_id,
-                brand=brand,
-                model=model,
-                year=year,
-                fuel_type=fuel_type,
-                condition=condition
+                brand=None,
+                model=None,
+                year=None,
+                fuel_type=None,
+                condition=None,
+                valuation=None
             )
-            
-            # Ensure values are not empty strings
-            brand = brand.strip() if brand and isinstance(brand, str) else brand
-            model = model.strip() if model and isinstance(model, str) else model
-            fuel_type = fuel_type.strip() if fuel_type and isinstance(fuel_type, str) else fuel_type
-            condition = condition.strip() if condition and isinstance(condition, str) else condition
-            
-            # Check what's missing
-            if not brand or brand == "":
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": {"brand": None, "model": model, "year": year, "fuel_type": fuel_type, "condition": condition}
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    brands_list = ", ".join(available_brands[:5]) if available_brands else ""
-                    return f"Which brand is your car? (e.g., {brands_list})" if brands_list else "Which brand is your car?"
-            
-            elif not model or model == "":
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": {"brand": brand, "model": None, "year": year, "fuel_type": fuel_type, "condition": condition}
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return f"What's the model of your {brand} car?"
-            
-            elif not year or year == 0:
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": {"brand": brand, "model": model, "year": None, "fuel_type": fuel_type, "condition": condition}
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return f"What year was your {brand} {model} manufactured?"
-            
-            elif not fuel_type or fuel_type == "":
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": {"brand": brand, "model": model, "year": year, "fuel_type": None, "condition": condition}
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    fuel_list = ", ".join(available_fuel_types)
-                    return f"What's the fuel type? (e.g., {fuel_list})"
-            
-            elif not condition or condition == "":
-                try:
-                    response = await generate_valuation_response(
-                        message=message,
-                        conversation_context={
-                            "step": state.step,
-                            "data": {"brand": brand, "model": model, "year": year, "fuel_type": fuel_type, "condition": None}
-                        },
-                        analysis_result=analysis,
-                        available_brands=available_brands,
-                        available_fuel_types=available_fuel_types,
-                    )
-                    return response
-                except Exception as e:
-                    print(f"Error generating response: {e}")
-                    return "How would you describe the condition? (Excellent, Very Good, Good, Average, Fair, or Poor)"
-            
-            else:
-                # All information collected, calculate valuation
-                # Ensure we have valid values
-                if not brand or not year or not fuel_type or not condition:
-                    return "I need all the information to calculate the valuation. Please provide brand, year, fuel type, and condition."
-                
-                if not model or model == "":
-                    model = "Unknown Model"  # Default if model not provided
-                
-                # Validate year is reasonable
-                current_year = datetime.now().year
-                if year < 1990 or year > current_year:
-                    return f"Please provide a valid year between 1990 and {current_year}."
-                
-                try:
-                    valuation_data = await calculate_car_valuation(
-                        brand=brand,
-                        model=model,
-                        year=year,
-                        fuel_type=fuel_type,
-                        condition=condition
-                    )
-                    
-                    # Verify valuation was calculated successfully
-                    if not valuation_data or valuation_data.get("final_valuation") is None:
-                        print(f"Valuation calculation returned None or error: {valuation_data}")
-                        return (
-                            "I encountered an issue calculating the valuation. "
-                            "Please try again or contact us for a detailed valuation."
-                        )
-                    
-                    # Store valuation in state
-                    conversation_manager.update_data(user_id, valuation=valuation_data)
-                    conversation_manager.update_state(user_id, step="showing_valuation")
-                    
-                    # Always return the formatted valuation result
-                    result = format_valuation_result(valuation_data, brand, model, year, fuel_type, condition)
-                    print(f"Valuation calculated successfully: ₹{valuation_data.get('final_valuation'):,.0f}")
-                    return result
-                    
-                except Exception as e:
-                    print(f"Error calculating valuation: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    return f"I encountered an issue calculating the valuation. Please try again later. Error: {str(e)}"
+            return ai_response if ai_response else "Great! Let's value another car! 🚗\n\nWhich brand is your car?"
         
-        except CarValuationAnalysisError as e:
-            print(f"Analysis error in collecting_info: {e}")
-            # Fallback to simple extraction
-            brand = await extract_brand_from_message(message) or state.data.get("brand")
-            model = state.data.get("model")  # Model extraction is complex, keep existing or ask
-            year = extract_year_from_message(message) or state.data.get("year")
-            fuel_type = state.data.get("fuel_type")
-            condition = extract_condition_from_message(message) or state.data.get("condition")
+        elif action == "collect_info":
+            # AI determined we need to collect more information
+            if update_state:
+                conversation_manager.update_data(user_id, **update_state)
             
-            conversation_manager.update_data(user_id, brand=brand, model=model, year=year, fuel_type=fuel_type, condition=condition)
+            if next_step and next_step != state.step:
+                conversation_manager.update_state(user_id, step=next_step)
             
-            if not brand:
-                return "Which brand is your car?"
-            elif not model:
-                return f"What's the model of your {brand} car?"
-            elif not year:
-                return f"What year was your {brand} {model} manufactured?"
-            elif not fuel_type:
-                return "What's the fuel type?"
-            elif not condition or condition == "":
-                return "How would you describe the condition?"
-            else:
-                # All information collected
-                if not brand or not year or not fuel_type or not condition:
-                    return "I need all the information to calculate the valuation. Please provide brand, year, fuel type, and condition."
-                
-                if not model or model == "":
-                    model = "Unknown Model"
-                
-                # Validate year
-                current_year = datetime.now().year
-                if year < 1990 or year > current_year:
-                    return f"Please provide a valid year between 1990 and {current_year}."
-                
-                try:
-                    valuation_data = await calculate_car_valuation(brand, model, year, fuel_type, condition)
-                    
-                    # Verify valuation was calculated successfully
-                    if not valuation_data or valuation_data.get("final_valuation") is None:
-                        print(f"Valuation calculation returned None or error: {valuation_data}")
-                        return (
-                            "I encountered an issue calculating the valuation. "
-                            "Please try again or contact us for a detailed valuation."
-                        )
-                    
-                    conversation_manager.update_data(user_id, valuation=valuation_data)
-                    conversation_manager.update_state(user_id, step="showing_valuation")
-                    result = format_valuation_result(valuation_data, brand, model, year, fuel_type, condition)
-                    print(f"Valuation calculated successfully (fallback): ₹{valuation_data.get('final_valuation'):,.0f}")
-                    return result
-                except Exception as e:
-                    print(f"Error calculating valuation: {e}")
-                    import traceback
-                    traceback.print_exc()
-                    return f"I encountered an issue calculating the valuation. Please try again later. Error: {str(e)}"
-    
-    elif state.step == "showing_valuation":
-        # Handle post-valuation actions
-        message_lower = message.lower().strip()
-        
-        if "1" in message_lower or "another" in message_lower or "new" in message_lower or "value another" in message_lower:
-            # Value another car
-            conversation_manager.update_state(user_id, step="collecting_info")
-            conversation_manager.update_data(user_id, brand=None, model=None, year=None, fuel_type=None, condition=None, valuation=None)
-            return "Great! Let's value another car! 🚗\n\nWhich brand is your car?"
-        
-        elif "3" in message_lower or "back" in message_lower or "menu" in message_lower or "main menu" in message_lower:
-            # Back to main menu
-            conversation_manager.clear_state(user_id)
-            return (
-                "Sure! How can I help you today? 😊\n\n"
-                "You can:\n"
-                "• Browse used cars\n"
-                "• Get car valuation\n"
-                "• Calculate EMI\n"
-                "• Book a service\n\n"
-                "What would you like to do?"
-            )
-        
-        elif "2" in message_lower or "details" in message_lower or "more" in message_lower:
-            # More details
-            valuation_data = state.data.get("valuation", {})
-            if valuation_data:
-                return (
-                    f"*Valuation Details:*\n\n"
-                    f"Base Price: ₹{valuation_data.get('base_price', 0):,.0f}\n"
-                    f"Depreciation Factor: {valuation_data.get('depreciation_factor', 0):.2f}\n"
-                    f"Condition Multiplier: {valuation_data.get('condition_multiplier', 0):.2f}\n"
-                    f"Car Age: {valuation_data.get('age_years', 0)} years\n\n"
-                    f"For a detailed physical inspection and accurate valuation, please visit our showroom!"
-                )
-            else:
-                return "I don't have the valuation details. Let's start a new valuation!"
+            return ai_response if ai_response else "I'd be happy to help! Could you provide more details?"
         
         else:
-            # Generate intelligent response
-            try:
-                analysis = await analyze_valuation_message(
-                    message=message,
-                    conversation_context={
-                        "step": state.step,
-                        "data": state.data
-                    },
-                    available_brands=available_brands,
-                    available_fuel_types=available_fuel_types,
-                )
-                
-                response = await generate_valuation_response(
-                    message=message,
-                    conversation_context={
-                        "step": state.step,
-                        "data": state.data
-                    },
-                    analysis_result=analysis,
-                    available_brands=available_brands,
-                    available_fuel_types=available_fuel_types,
-                )
-                return response
-            except CarValuationAnalysisError as e:
-                print(f"Analysis error in showing_valuation: {e}")
-                return "Would you like to:\n1️⃣ Value another car\n2️⃣ Get more details about this valuation\n3️⃣ Back to main menu"
-            except Exception as e:
-                print(f"Error generating response: {e}")
-                return "Would you like to:\n1️⃣ Value another car\n2️⃣ Get more details about this valuation\n3️⃣ Back to main menu"
+            # Default: use AI response and update state
+            if update_state:
+                conversation_manager.update_data(user_id, **update_state)
+            if next_step:
+                conversation_manager.update_state(user_id, step=next_step)
+            
+            return ai_response if ai_response else "I'm here to help you value your car! How can I assist you?"
     
-    return "I'm not sure how to help with that. Could you please rephrase?"
+    except CarValuationAnalysisError as e:
+        print(f"❌ [car_valuation_flow] Analysis error: {e}")
+        return "I'm having trouble understanding that. Could you please rephrase? I'm here to help you value your car! 🚗💰"
+    
+    except Exception as e:
+        print(f"❌ [car_valuation_flow] Unexpected error: {e}")
+        import traceback
+        traceback.print_exc()
+        return "I encountered an unexpected issue. Please try again or contact us directly. I'm here to help you value your car! 🚗💰"
 

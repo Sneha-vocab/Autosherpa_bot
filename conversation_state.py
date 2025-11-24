@@ -14,6 +14,7 @@ class ConversationState:
     step: Optional[str] = None
     data: Dict[str, Any] = field(default_factory=dict)
     last_updated: datetime = field(default_factory=datetime.now)
+    pending_flow_switch: Optional[Dict[str, Any]] = None  # Stores pending flow switch info: {"target_flow": str, "target_message": str}
     
     def to_dict(self) -> dict:
         """Convert state to dictionary for storage."""
@@ -68,9 +69,23 @@ class ConversationManager:
         return state
     
     def clear_state(self, user_id: str) -> None:
-        """Clear conversation state for a user."""
+        """Clear conversation state for a user.
+        
+        This completely removes all state including:
+        - flow_name
+        - step
+        - data dictionary (all collected information)
+        - pending_flow_switch
+        """
         if user_id in self._states:
+            # Explicitly clear the data dictionary before deletion
+            state = self._states[user_id]
+            if state and state.data:
+                state.data.clear()
+            if state and state.pending_flow_switch:
+                state.pending_flow_switch = None
             del self._states[user_id]
+            print(f"🧹 [ConversationManager] Cleared all state for user {user_id}")
     
     def update_data(self, user_id: str, **data) -> ConversationState:
         """Update data dictionary in conversation state."""
