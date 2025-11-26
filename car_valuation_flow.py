@@ -10,8 +10,6 @@ from car_valuation_analyzer import (
     process_valuation_message,
     CarValuationAnalysisError,
 )
-
-
 # Cache for brands and fuel types (fetched from database)
 _brands_cache: Optional[List[str]] = None
 _fuel_types_cache: Optional[List[str]] = None
@@ -261,6 +259,71 @@ def format_valuation_result(valuation_data: Dict[str, Any], brand: str, model: s
     return message
 
 
+def _interpret_post_valuation_choice(message: str) -> Optional[int]:
+    """Map quick-reply style inputs (1/2/3, emoji, words) to menu options."""
+    if not message:
+        return None
+    
+    stripped = message.strip().lower()
+    
+    # Direct numeric selections like "1", "2.", "(3)"
+    numeric_match = re.match(r"^\s*([123])[\s\.\)\(]*$", stripped)
+    if numeric_match:
+        return int(numeric_match.group(1))
+    
+    mapping = {
+        1: ["one", "option 1", "choice 1", "value another", "value another car", "another car", "1️⃣"],
+        2: ["two", "option 2", "choice 2", "more detail", "details", "get more details", "2️⃣"],
+        3: ["three", "option 3", "choice 3", "main menu", "back to menu", "back to main menu", "3️⃣"],
+    }
+    
+    for option, keywords in mapping.items():
+        for keyword in keywords:
+            if keyword in stripped:
+                return option
+    
+    return None
+
+
+def _format_additional_details_message(state_data: Dict[str, Any]) -> str:
+    """Provide a more detailed explanation of the valuation that was calculated."""
+    valuation = state_data.get("valuation") or {}
+    brand = state_data.get("brand") or "your car"
+    model = state_data.get("model") or ""
+    year = state_data.get("year")
+    fuel_type = state_data.get("fuel_type")
+    condition = state_data.get("condition")
+    
+    base_price = valuation.get("base_price")
+    depreciation_factor = valuation.get("depreciation_factor")
+    condition_multiplier = valuation.get("condition_multiplier")
+    final_value = valuation.get("final_valuation")
+    age_years = valuation.get("age_years")
+    
+    lines = ["Here's how I arrived at the estimate:"]
+    
+    if base_price:
+        lines.append(f"• Average price for similar cars: ₹{base_price:,.0f}")
+    if age_years is not None:
+        lines.append(f"• Estimated age: {age_years} year(s), depreciation factor {depreciation_factor:.2f}" if depreciation_factor is not None else f"• Estimated age: {age_years} year(s)")
+    if condition and condition_multiplier is not None:
+        lines.append(f"• Condition adjustment ({condition.title()}): ×{condition_multiplier:.2f}")
+    if final_value:
+        lines.append(f"• Final estimated value: ₹{final_value:,.0f}")
+    
+    details_message = (
+        f"📝 *Detailed Valuation Breakdown*\n"
+        f"For {brand} {model} {f'({year})' if year else ''} {fuel_type or ''}:\n"
+        + "\n".join(lines)
+        + "\n\nWould you like to:\n"
+        "1️⃣ Value another car\n"
+        "2️⃣ Ask more about this valuation\n"
+        "3️⃣ Back to main menu"
+    )
+    
+    return details_message
+
+
 async def handle_car_valuation_flow(
     user_id: str,
     message: str,
@@ -288,6 +351,37 @@ async def handle_car_valuation_flow(
     # Get available brands and fuel types from database
     available_brands = await get_brands_from_db()
     available_fuel_types = await get_fuel_types_from_db()
+    
+    # Handle quick numeric selections when showing a valuation result
+    if state and state.flow_name == "car_valuation" and state.step == "showing_valuation":
+        choice = _interpret_post_valuation_choice(message)
+        if choice == 1:
+            conversation_manager.update_state(user_id, step="collecting_info")
+            conversation_manager.update_data(
+                user_id,
+                brand=None,
+                model=None,
+                year=None,
+                fuel_type=None,
+                condition=None,
+                valuation=None
+            )
+            return "Okay, let's value another car. Please provide the details of the car you'd like to value."
+        if choice == 2:
+            if state.data and state.data.get("valuation"):
+                return _format_additional_details_message(state.data)
+            return "I don't seem to have the valuation details saved. Could you share the car information again so I can recompute it?"
+        if choice == 3:
+            conversation_manager.clear_state(user_id)
+            return (
+                "Sure! How can I help you today? 😊\n\n"
+                "You can:\n"
+                "• Browse used cars\n"
+                "• Get car valuation\n"
+                "• Calculate EMI\n"
+                "• Book a service\n\n"
+                "What would you like to do?"
+            )
     
     # Initialize flow if not already started
     # If switching from another flow, clear old state first

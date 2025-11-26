@@ -215,7 +215,6 @@ async def handle_emi_flow(
             "• Browse used cars\n"
             "• Get car valuation\n"
             "• Calculate EMI\n"
-            "• Book a service\n\n"
             "What would you like to do?"
         )
     

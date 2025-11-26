@@ -140,7 +140,8 @@ class CarDatabase:
         car_type: Optional[str] = None,
         min_price: Optional[float] = None,
         max_price: Optional[float] = None,
-        limit: int = 10
+        limit: int = 10,
+        prioritize_low_mileage: bool = False
     ) -> List[Car]:
         """Search for cars based on criteria."""
         await self.connect()
@@ -170,7 +171,10 @@ class CarDatabase:
             query += f" AND price <= ${param_count}"
             params.append(max_price)
         
-        query += f" ORDER BY price ASC LIMIT ${param_count + 1}"
+        if prioritize_low_mileage:
+            query += f" ORDER BY mileage ASC NULLS LAST, price ASC LIMIT ${param_count + 1}"
+        else:
+            query += f" ORDER BY price ASC LIMIT ${param_count + 1}"
         params.append(limit)
         
         async with self._pool.acquire() as conn:
@@ -290,83 +294,6 @@ class CarDatabase:
                 notes  # notes (store DL info and optional pickup address)
             )
             return booking_id
-    
-    async def create_service_booking(
-        self,
-        customer_name: str,
-        phone_number: str,
-        make: Optional[str] = None,
-        model: Optional[str] = None,
-        year: Optional[int] = None,
-        registration_number: Optional[str] = None,
-        service_type: Optional[str] = None
-    ) -> int:
-        """Create a service booking."""
-        await self.connect()
-        
-        # Build vehicle info string
-        vehicle_parts = []
-        if make:
-            vehicle_parts.append(f"Make: {make}")
-        if model:
-            vehicle_parts.append(f"Model: {model}")
-        if year:
-            vehicle_parts.append(f"Year: {year}")
-        if registration_number:
-            vehicle_parts.append(f"Registration: {registration_number}")
-        vehicle_info = "; ".join(vehicle_parts) if vehicle_parts else "Vehicle details not provided"
-        
-        # Build notes with service type
-        notes_parts = [vehicle_info]
-        if service_type:
-            notes_parts.append(f"Service Type: {service_type}")
-        notes = " | ".join(notes_parts)
-        
-        async with self._pool.acquire() as conn:
-            # Try to insert into service_bookings table if it exists
-            # Otherwise, use test_drive_bookings table as fallback
-            try:
-                booking_id = await conn.fetchval(
-                    """
-                    INSERT INTO service_bookings 
-                    (customer_name, customer_phone, vehicle_make, vehicle_model, vehicle_year, registration_number, service_type, status, notes, created_at, updated_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, NOW(), NOW())
-                    RETURNING id
-                    """,
-                    customer_name,
-                    phone_number,
-                    make,
-                    model,
-                    year,
-                    registration_number,
-                    service_type,
-                    notes
-                )
-                return booking_id
-            except Exception:
-                # Fallback: use test_drive_bookings table
-                # Generate confirmation_id for service booking
-                timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-                random_suffix = random.randint(1000, 9999)
-                confirmation_id = f"SB{timestamp}{random_suffix}"
-                
-                booking_id = await conn.fetchval(
-                    """
-                    INSERT INTO test_drive_bookings 
-                    (confirmation_id, customer_name, customer_phone, vehicle_id, car_name, location, status, notes, created_at, updated_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
-                    RETURNING id
-                    """,
-                    confirmation_id,
-                    customer_name,
-                    phone_number,
-                    None,  # vehicle_id
-                    f"{make} {model}" if make and model else "Service Booking",
-                    "service_booking",  # location
-                    'pending',  # status
-                    notes  # notes
-                )
-                return booking_id
     
     async def init_schema(self):
         """Initialize database schema (create tables if they don't exist)."""

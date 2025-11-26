@@ -1,6 +1,6 @@
 # AutoSherpa - WhatsApp AI Chatbot for Sherpa Hyundai
 
-A conversational AI chatbot system for Sherpa Hyundai that enables customers to browse used cars, get car valuations, calculate EMI, and book services through WhatsApp. Built with FastAPI, Google Gemini AI, and PostgreSQL.
+A conversational AI chatbot system for Sherpa Hyundai that enables customers to browse used cars, get car valuations, and calculate EMI through WhatsApp. Built with FastAPI, Google Gemini AI, and PostgreSQL.
 
 ## 📋 Table of Contents
 
@@ -19,7 +19,6 @@ A conversational AI chatbot system for Sherpa Hyundai that enables customers to 
 - ✅ **Browse Used Cars** - Search and browse car inventory with test drive booking
 - ✅ **Car Valuation** - Get approximate car valuations based on car details
 - ✅ **EMI Calculator** - Calculate EMI options for car loans
-- ✅ **Service Booking** - Book car services through conversational interface
 - ✅ **Orchestrator Pattern** - Central coordinator for all flows and services
 - ✅ **State Management** - Track conversation progress across multiple interactions
 - ✅ **Exception Handling** - Comprehensive error handling with fallback mechanisms
@@ -42,7 +41,7 @@ For detailed architecture information, see **[COMPLETE_ARCHITECTURE.md](./COMPLE
 - System overview and architecture layers
 - Orchestrator pattern implementation
 - Component architecture and data flow
-- Flow architecture (Browse, Valuation, EMI, Service Booking)
+- Flow architecture (Browse, Valuation, EMI)
 - State management and database schema
 - API architecture and AI integration
 - Security, deployment, and scalability considerations
@@ -58,8 +57,8 @@ WhatsApp → FastAPI → Orchestrator → Flow Handler → AI Analyzer → Datab
 - `intent_service.py` - Intent extraction and general responses
 - `conversation_state.py` - State management
 - `database.py` - Database operations
-- Flow handlers: `browse_car_flow.py`, `car_valuation_flow.py`, `emi_flow.py`, `service_booking_flow.py`
-- AI analyzers: `browse_car_analyzer.py`, `car_valuation_analyzer.py`, `emi_analyzer.py`, `service_booking_analyzer.py`
+- Flow handlers: `browse_car_flow.py`, `car_valuation_flow.py`, `emi_flow.py`
+- AI analyzers: `browse_car_analyzer.py`, `car_valuation_analyzer.py`, `emi_analyzer.py`
 
 ## Prerequisites
 
@@ -151,7 +150,7 @@ Then use the provided public URL in your Meta webhook configuration.
 
 ## Flows
 
-AutoSherpa supports 4 main conversational flows:
+AutoSherpa supports 3 main conversational flows:
 
 ### 1. Browse Car Flow
 - Search and browse used cars
@@ -169,12 +168,6 @@ AutoSherpa supports 4 main conversational flows:
 - Select car, down payment, and tenure
 - View EMI options
 - **Entry**: Messages like "calculate EMI", "loan options", "monthly payment"
-
-### 4. Service Booking Flow
-- Book car services
-- Select service type
-- Provide vehicle and customer details
-- **Entry**: Messages like "book service", "service booking", "car servicing"
 
 ## API Endpoints
 
@@ -303,8 +296,6 @@ final_autosherpa/
 ├── car_valuation_analyzer.py         # Valuation AI analyzer
 ├── emi_flow.py                       # EMI flow handler
 ├── emi_analyzer.py                   # EMI AI analyzer
-├── service_booking_flow.py           # Service booking flow handler
-├── service_booking_analyzer.py       # Service booking AI analyzer
 ├── requirements.txt                  # Python dependencies
 ├── README.md                         # This file
 └── COMPLETE_ARCHITECTURE.md          # Complete architecture documentation

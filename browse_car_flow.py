@@ -8,9 +8,10 @@ from dateutil import parser as date_parser
 
 from conversation_state import conversation_manager, ConversationState
 
-MIN_REASONABLE_BUDGET_RUPEES = 100000  # ₹1 lakh
-MAX_REASONABLE_BUDGET_RUPEES = 100000000  # ₹1,000 lakh (₹10 crore)
+MIN_REASONABLE_BUDGET_RUPEES = 100000  
+MAX_REASONABLE_BUDGET_RUPEES = 100000000  
 
+# These keywords are also documented in system prompts for AI awareness
 ALL_BRAND_KEYWORDS = {
     "all brand",
     "all brands",
@@ -38,14 +39,14 @@ ALL_TYPE_KEYWORDS = {
 STANDARD_ALL_BRANDS_LABEL = "All brands"
 STANDARD_ALL_TYPES_LABEL = "All types"
 
+# Use-case suggestions are also documented in system prompts
 USE_CASE_SUGGESTIONS = [
     {
         "id": "family_suv",
         "keywords": ["family", "kids", "child", "children", "spacious", "road trip", "luggage", "parents"],
         "car_type": "SUV",
         "text": (
-            "Since you mentioned family drives, spacious SUVs/MPVs work best. "
-            "We can explore options like Hyundai Creta, Kia Carens, or Tata Safari. "
+            "Since you mentioned family drives, spacious SUV work best. "
             "Share your preferred brand and budget so I can shortlist the most comfortable ones."
         ),
     },
@@ -71,6 +72,7 @@ USE_CASE_SUGGESTIONS = [
     },
 ]
 
+# Showroom details are also documented in system prompts for test drive booking
 SHOWROOM_DETAILS = (
     "🏢 *Main Showroom - MG Road, Bangalore*\n"
     "📍 Address: 123 MG Road, Bangalore - 560001\n"
@@ -84,13 +86,18 @@ SHOWROOM_DETAILS = (
 
 
 def parse_test_drive_date(text: str) -> Optional[str]:
-    """Parse free-form user text into a YYYY-MM-DD string."""
+    """Parse free-form user text into a YYYY-MM-DD string.
+    
+    NOTE: Date keywords are also documented in system prompts for AI awareness.
+    This function provides code-level parsing as a fallback.
+    """
     if not text:
         return None
     
     text_lower = text.strip().lower()
     today = datetime.now().date()
     
+    # Date keywords (also in system prompts)
     keyword_map = {
         "today": today,
         "tomorrow": today + timedelta(days=1),
@@ -114,11 +121,16 @@ def parse_test_drive_date(text: str) -> Optional[str]:
 
 
 def parse_test_drive_time(text: str) -> Optional[str]:
-    """Parse free-form time text into a friendly slot string."""
+    """Parse free-form time text into a friendly slot string.
+    
+    NOTE: Time slot mappings are also documented in system prompts for AI awareness.
+    This function provides code-level parsing as a fallback.
+    """
     if not text:
         return None
     
     text_lower = text.strip().lower()
+    # Time slot mappings (also in system prompts)
     keyword_slots = {
         ("morning", "before noon"): "10:00 AM - 12:00 PM",
         ("afternoon", "after lunch"): "1:00 PM - 3:00 PM",
@@ -138,7 +150,11 @@ def parse_test_drive_time(text: str) -> Optional[str]:
 
 
 def normalize_indian_phone_number(value: Any) -> Tuple[Optional[str], Optional[str]]:
-    """Return 10-digit Indian mobile number or an error message."""
+    """Return 10-digit Indian mobile number or an error message.
+    
+    NOTE: Phone validation rules (10 digits) are also documented in system prompts.
+    This function provides code-level validation for security and consistency.
+    """
     if value is None:
         return None, "Please share a valid 10-digit Indian mobile number (e.g., 9876543210)."
     
@@ -147,6 +163,18 @@ def normalize_indian_phone_number(value: Any) -> Tuple[Optional[str], Optional[s
         return None, "Please share a valid 10-digit Indian mobile number (e.g., 9876543210)."
     
     return digits_only, None
+
+
+def normalize_name(value: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Return the provided name with minimal checks."""
+    if value is None:
+        return None, "Please share your name."
+    
+    name_str = str(value).strip()
+    if not name_str:
+        return None, "Please share your name."
+    
+    return name_str, None
 
 
 def format_test_drive_date(date_str: Optional[str]) -> Optional[str]:
@@ -218,6 +246,47 @@ def is_budget_value_valid(value: Any) -> bool:
 def format_rupees(amount: float) -> str:
     """Return human friendly rupee representation."""
     return f"₹{amount:,.0f}"
+
+
+def _detect_small_rupee_amount(message: str) -> Optional[float]:
+    """Return rupee amount if user mentioned rupees below the minimum threshold."""
+    if not message:
+        return None
+    text = message.lower()
+    # If user already mentioned lakh/lac/l, treat it as lakhs, not rupees
+    if re.search(r"\b(lakh|lakhs?|lac|lacs|l)\b", text):
+        return None
+    if not re.search(r"(₹|rs\.?|rupee)", text):
+        return None
+    rupee_pattern = re.compile(
+        r"(?:₹\s*|rs\.?\s*|rupees?\s*)(\d[\d,]*(?:\.\d+)?)|"
+        r"(\d[\d,]*(?:\.\d+)?)\s*(?:₹|rs\.?|rupees?)",
+        re.IGNORECASE,
+    )
+    match = rupee_pattern.search(message)
+    if not match:
+        return None
+    raw_value = match.group(1) or match.group(2)
+    if not raw_value:
+        return None
+    numeric = float(raw_value.replace(",", ""))
+    if numeric >= MIN_REASONABLE_BUDGET_RUPEES:
+        return None
+    return numeric
+
+
+def _reset_test_drive_data(user_id: str) -> None:
+    """Clear all stored test drive data for the user."""
+    conversation_manager.update_data(
+        user_id,
+        test_drive_name=None,
+        test_drive_phone=None,
+        test_drive_has_dl=None,
+        test_drive_location=None,
+        test_drive_home_address=None,
+        test_drive_date=None,
+        test_drive_time=None,
+    )
 from database import car_db, Car
 from browse_car_analyzer import (
     process_browse_car_message,
@@ -291,8 +360,228 @@ def format_car_list(cars: List[Car], total_count: Optional[int] = None) -> str:
     return message
 
 
+def _has_complete_search_criteria(data: Optional[Dict[str, Any]]) -> bool:
+    """Return True when brand, car_type, and a valid budget are all stored."""
+    if not data:
+        return False
+    
+    budget = data.get("budget")
+    brand = data.get("brand")
+    car_type = data.get("car_type")
+    
+    if not is_budget_value_valid(budget):
+        return False
+    if not brand:
+        return False
+    if not car_type:
+        return False
+    return True
+
+
+async def _run_car_search(
+    user_id: str,
+    update_state: Optional[Dict[str, Any]],
+    extracted_data: Optional[Dict[str, Any]],
+    ai_response: Optional[str],
+    available_brands: List[str],
+    available_types: List[str],
+) -> str:
+    """Centralized logic that performs the actual car search workflow."""
+    update_state = update_state or {}
+    extracted_data = extracted_data or {}
+    state = conversation_manager.get_state(user_id)
+    needs_adjustment = bool(state.data.get("search_needs_adjustment"))
+    new_info_provided = any(
+        update_state.get(field) is not None for field in ["brand", "car_type", "budget"]
+    ) or any(
+        extracted_data.get(field) is not None for field in ["brand", "car_type", "budget"]
+    )
+
+    if needs_adjustment and not new_info_provided:
+        prompt_text = (
+            "Let's tweak the search! Please let me know which detail you'd like to change—"
+            "brand, budget, or car type—so I can look for different options."
+        )
+        conversation_manager.update_state(user_id, step="collecting_criteria")
+        return ai_response or prompt_text
+
+    if update_state:
+        if needs_adjustment and new_info_provided:
+            update_state["search_needs_adjustment"] = False
+        conversation_manager.update_data(user_id, **update_state)
+        state = conversation_manager.get_state(user_id)
+        needs_adjustment = bool(state.data.get("search_needs_adjustment"))
+    elif needs_adjustment and new_info_provided:
+        conversation_manager.update_data(user_id, search_needs_adjustment=False)
+        state = conversation_manager.get_state(user_id)
+        needs_adjustment = False
+    
+    brand_value = update_state.get("brand") if "brand" in update_state else state.data.get("brand")
+    car_type_value = update_state.get("car_type") if "car_type" in update_state else state.data.get("car_type")
+    
+    brand_for_query: Optional[str] = None
+    is_brand_provided = False
+    if isinstance(brand_value, str) and brand_value.strip():
+        is_brand_provided = True
+        if not is_all_brands_choice(brand_value):
+            brand_for_query = brand_value
+    elif brand_value is not None:
+        is_brand_provided = True
+    
+    car_type_for_query: Optional[str] = None
+    is_car_type_provided = False
+    if isinstance(car_type_value, str) and car_type_value.strip():
+        is_car_type_provided = True
+        if not is_all_types_choice(car_type_value):
+            car_type_for_query = car_type_value
+    elif car_type_value is not None:
+        is_car_type_provided = True
+    
+    budget = None
+    if "budget" in extracted_data and extracted_data.get("budget"):
+        budget = normalize_budget(extracted_data.get("budget"))
+    elif "budget" in update_state:
+        budget = normalize_budget(update_state.get("budget"))
+    else:
+        budget = normalize_budget(state.data.get("budget"))
+    
+    is_budget_valid = is_budget_value_valid(budget)
+    
+    missing_criteria = []
+    if not is_budget_valid:
+        missing_criteria.append("budget")
+    if not is_brand_provided:
+        missing_criteria.append("brand")
+    if not is_car_type_provided:
+        missing_criteria.append("car type")
+    
+    if missing_criteria:
+        if update_state:
+            updates_to_apply = {}
+            for k, v in update_state.items():
+                if k == "budget" and not is_budget_valid:
+                    continue
+                updates_to_apply[k] = v
+            if updates_to_apply:
+                conversation_manager.update_data(user_id, **updates_to_apply)
+        
+        if ai_response:
+            response_lower = ai_response.lower()
+            mentions_missing = any(criterion in response_lower for criterion in missing_criteria)
+            if mentions_missing:
+                return ai_response
+        
+        if len(missing_criteria) == 1:
+            criterion = missing_criteria[0]
+            if criterion == "budget":
+                budget_intent = state.data.get("budget_intent") if state and state.data else None
+                if isinstance(budget_intent, dict):
+                    status = budget_intent.get("status")
+                    if status == "too_low":
+                        amount_value = budget_intent.get("normalized_value")
+                        amount_text = (
+                            format_rupees(amount_value)
+                            if isinstance(amount_value, (int, float))
+                            else str(budget_intent.get("raw_value", "That amount"))
+                        )
+                        return (
+                            f"{amount_text} is too low to find available cars. "
+                            "Could you share your budget in lakhs instead? "
+                            "For example: '8 lakh', '10 lakh', or '12 lakh'."
+                        )
+                    if status == "invalid_format":
+                        return (
+                            "I couldn't quite understand that budget amount. "
+                            "Please share it in lakhs (e.g., '8 lakh', '10 lakh')."
+                        )
+                return _build_dynamic_budget_question(state)
+            if criterion == "brand":
+                return _build_dynamic_brand_question(state, available_brands)
+            if criterion == "car type":
+                return _build_dynamic_car_type_question(state, available_types)
+        else:
+            criteria_list = ", ".join(missing_criteria)
+            return f"I still need a few more details: {criteria_list}. Could you please provide them?"
+    
+    min_price = None
+    max_price = budget
+    
+    try:
+        total_count = await car_db.count_cars(
+            brand=brand_for_query,
+            car_type=car_type_for_query,
+            min_price=min_price,
+            max_price=max_price
+        )
+        
+        cars = await car_db.search_cars(
+            brand=brand_for_query,
+            car_type=car_type_for_query,
+            min_price=min_price,
+            max_price=max_price,
+            limit=10
+        )
+        
+        if not cars:
+            update_payload = dict(update_state or {})
+            update_payload["search_needs_adjustment"] = True
+            update_payload["cars"] = []
+            conversation_manager.update_data(user_id, **update_payload)
+            conversation_manager.update_state(user_id, step="collecting_criteria")
+            return ai_response if ai_response else (
+                "No car available for these criteria right now. Please change the criteria and try again."
+            )
+        
+        conversation_manager.update_data(
+            user_id,
+            cars=[c.to_dict() for c in cars],
+            total_count=total_count,
+            search_needs_adjustment=False,
+            **update_state
+        )
+        conversation_manager.update_state(user_id, step="showing_cars")
+        
+        return format_car_list(cars, total_count)
+        
+    except Exception as e:
+        print(f"Error searching cars: {e}")
+        return f"I encountered an issue searching for cars. Please try again later. Error: {str(e)}"
+
+
 def _normalize_text(value: Optional[str]) -> str:
     return str(value or "").strip().lower()
+
+
+def _contains_letter(value: Any) -> bool:
+    """Return True if the provided value has at least one alphabetic character."""
+    if value is None:
+        return False
+    if not isinstance(value, str):
+        value = str(value)
+    return any(ch.isalpha() for ch in value)
+
+
+def _should_store_new_name(candidate: Any, existing_name: Optional[str]) -> bool:
+    """Return True if candidate should replace the stored name."""
+    if candidate is None:
+        return False
+    if existing_name and _contains_letter(existing_name):
+        return False  # Never overwrite a valid stored name
+    if not _contains_letter(candidate):
+        return False  # Ignore numeric or invalid candidates
+    return True
+
+
+def _is_affirmative_response(text: str) -> bool:
+    """Return True if text indicates positive confirmation."""
+    positives = ["yes", "yep", "yeah", "sure", "ok", "okay", "confirm", "proceed", "go ahead", "please do"]
+    return any(word in text for word in positives)
+
+
+def _is_negative_response(text: str) -> bool:
+    """Return True if text indicates rejection."""
+    negatives = ["no", "nope", "nah", "don't", "do not", "stop", "cancel", "maybe later", "not now"]
+    return any(word in text for word in negatives)
 
 
 def is_all_brands_choice(value: Optional[str]) -> bool:
@@ -347,6 +636,96 @@ def _format_available_options_list(options: Optional[List[str]]) -> str:
     if len(filtered_options) > max_items:
         preview += ", ..."
     return preview
+
+
+def _join_with_and(items: List[str]) -> str:
+    """Return human friendly joined string like 'A, B and C'."""
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + f" and {items[-1]}"
+
+
+def _describe_focus(brand: Optional[str], car_type: Optional[str]) -> str:
+    """Describe the current focus selection for prompts."""
+    brand_valid = brand and not is_all_brands_choice(brand)
+    type_valid = car_type and not is_all_types_choice(car_type)
+    if brand_valid and type_valid:
+        return f"{brand} {car_type} cars"
+    if brand_valid:
+        return f"{brand} cars"
+    if type_valid:
+        return f"{car_type} cars"
+    return ""
+
+
+def _build_dynamic_budget_question(state: Optional["ConversationState"]) -> str:
+    """Return contextual budget question text."""
+    data = state.data if state and state.data else {}
+    brand = data.get("brand")
+    car_type = data.get("car_type")
+    focus = _describe_focus(brand, car_type)
+    if focus:
+        intro = f"Great! To surface the best {focus}, I just need your budget."
+    else:
+        intro = "To show you the best matches, I just need to know your budget."
+    return (
+        f"{intro}\n\n"
+        "Please share it in lakhs (e.g., '8 lakh', '10 lakh')."
+    )
+
+
+def _build_dynamic_brand_question(
+    state: Optional["ConversationState"],
+    available_brands: Optional[List[str]]
+) -> str:
+    """Return contextual brand question text."""
+    data = state.data if state and state.data else {}
+    car_type = data.get("car_type")
+    budget = data.get("budget")
+    details: List[str] = []
+    if car_type and not is_all_types_choice(car_type):
+        details.append(f"{car_type} cars")
+    if is_budget_value_valid(budget):
+        details.append(f"a budget of {format_rupees(budget)}")
+    detail_text = ""
+    if details:
+        detail_text = f"I'm already considering {_join_with_and(details)}.\n"
+    preview = _format_available_options_list(available_brands)
+    suggestion = (
+        f"\n\nHere are a few available brands: {preview}. "
+        "You can also say 'all brands' if you're flexible."
+        if preview
+        else "\n\nYou can also say 'all brands' if you're flexible."
+    )
+    return f"{detail_text}Which brand should I focus on for you?{suggestion}"
+
+
+def _build_dynamic_car_type_question(
+    state: Optional["ConversationState"],
+    available_types: Optional[List[str]]
+) -> str:
+    """Return contextual car-type question text."""
+    data = state.data if state and state.data else {}
+    brand = data.get("brand")
+    budget = data.get("budget")
+    details: List[str] = []
+    if brand and not is_all_brands_choice(brand):
+        details.append(f"{brand}")
+    if is_budget_value_valid(budget):
+        details.append(f"a budget of {format_rupees(budget)}")
+    detail_text = ""
+    if details:
+        detail_text = f"I'm lining up options for {_join_with_and(details)}.\n"
+    preview = _format_available_options_list(available_types)
+    suggestion = (
+        f"\n\nAvailable body styles include: {preview}. "
+        "You can also say 'all types' to keep it broad."
+        if preview
+        else "\n\nYou can also say 'all types' to keep it broad."
+    )
+    return f"{detail_text}What type of car would you like me to focus on?{suggestion}"
 
 
 def _validate_brand_choice(value: Any, available_brands: Optional[List[str]]):
@@ -502,6 +881,7 @@ def build_feature_response(
         return None
 
     # Prefer the selected car, otherwise summarize up to first 3 shown cars
+    # NOTE: Display limit of 3 cars for feature responses is also documented in system prompts
     if selected_car:
         target_cars = [selected_car]
     else:
@@ -609,6 +989,24 @@ async def handle_browse_car_flow(
         )
     state = conversation_manager.get_state(user_id)
     print(f"🔵 [browse_car_flow] State after init: flow={state.flow_name if state else 'None'}, step={state.step if state else 'None'}, data_keys={list(state.data.keys()) if state and state.data else []}")
+
+    # Handle pending flow switch confirmations (e.g., switching to About Us)
+    pending_switch = state.pending_flow_switch if state else None
+    if pending_switch:
+        if _is_affirmative_response(message_lower):
+            target_flow = pending_switch.get("target_flow")
+            original_message = pending_switch.get("target_message") or message
+            conversation_manager.update_state(user_id, pending_flow_switch=None)
+            if target_flow == "about_us":
+                conversation_manager.clear_state(user_id)
+                from about_us_flow import handle_about_us_flow
+                return await handle_about_us_flow(user_id, original_message, None)
+        elif _is_negative_response(message_lower):
+            decline_response = pending_switch.get("decline_response") or "No problem! We'll continue with your current request."
+            conversation_manager.update_state(user_id, pending_flow_switch=None)
+            return decline_response
+        else:
+            return pending_switch.get("confirmation_message") or "Would you like to switch topics?"
     
     # Use AI to process the message and make decisions
     try:
@@ -634,6 +1032,7 @@ async def handle_browse_car_flow(
         next_step = ai_result.get("next_step")
         update_state = ai_result.get("update_state", {})
         ai_response = ai_result.get("response", "")
+        potential_switch = ai_result.get("potential_flow_switch")
         
         update_state, availability_errors = sanitize_brand_type_fields(
             update_state, available_brands, available_types
@@ -645,157 +1044,41 @@ async def handle_browse_car_flow(
         
         print(f"🤖 [browse_car_flow] AI Decision - Action: {action}, Next Step: {next_step}")
         print(f"🤖 [browse_car_flow] Reasoning: {ai_result.get('reasoning', 'N/A')}")
+
+        # Gracefully exit test drive flow if user requests it
+        if action == "change_criteria" and state.step and state.step.startswith("test_drive_"):
+            _reset_test_drive_data(user_id)
+            conversation_manager.update_state(user_id, step="collecting_criteria")
+            return ai_response if ai_response else (
+                "Sure, we can pause the test drive for now. What would you like to do next?"
+            )
+
+        if potential_switch and potential_switch.get("target_flow"):
+            confirmation_msg = potential_switch.get("confirmation_message") or ai_response or (
+                "Would you like me to switch topics?"
+            )
+            conversation_manager.update_state(
+                user_id,
+                pending_flow_switch={
+                    "target_flow": potential_switch.get("target_flow"),
+                    "target_message": potential_switch.get("target_message") or message,
+                    "confirmation_message": confirmation_msg,
+                    "decline_response": potential_switch.get("decline_response")
+                    or "No worries! We'll stay on the current topic.",
+                },
+            )
+            return confirmation_msg
         
         # Execute action based on AI's decision
         if action == "search_cars":
-            if update_state:
-                conversation_manager.update_data(user_id, **update_state)
-                # Refresh state after update
-                state = conversation_manager.get_state(user_id)
-            
-            # Use update_state if key exists (even if value is None), otherwise fall back to state.data
-            brand_value = update_state.get("brand") if "brand" in update_state else state.data.get("brand")
-            car_type_value = update_state.get("car_type") if "car_type" in update_state else state.data.get("car_type")
-            
-            # Normalize "all brand/type" intents for downstream logic
-            brand_for_query: Optional[str] = None
-            is_brand_provided = False
-            if isinstance(brand_value, str) and brand_value.strip():
-                is_brand_provided = True
-                if not is_all_brands_choice(brand_value):
-                    brand_for_query = brand_value
-            elif brand_value is not None:
-                # Non-string edge cases - still treat as provided to avoid loops
-                is_brand_provided = True
-            
-            car_type_for_query: Optional[str] = None
-            is_car_type_provided = False
-            if isinstance(car_type_value, str) and car_type_value.strip():
-                is_car_type_provided = True
-                if not is_all_types_choice(car_type_value):
-                    car_type_for_query = car_type_value
-            elif car_type_value is not None:
-                is_car_type_provided = True
-            
-            # Check budget in this order: extracted_data -> update_state -> existing state.data
-            budget = None
-            if "budget" in extracted_data and extracted_data.get("budget"):
-                # Budget was just extracted from user message
-                budget = normalize_budget(extracted_data.get("budget"))
-            elif "budget" in update_state:
-                budget = normalize_budget(update_state.get("budget"))
-            else:
-                budget = normalize_budget(state.data.get("budget"))
-            
-            # Budget must be valid before searching
-            is_budget_valid = is_budget_value_valid(budget)
-            
-            # Check what's missing and ask for it
-            missing_criteria = []
-            if not is_budget_valid:
-                missing_criteria.append("budget")
-            if not is_brand_provided:
-                missing_criteria.append("brand")
-            if not is_car_type_provided:
-                missing_criteria.append("car type")
-            
-            if missing_criteria:
-                # Some criteria missing - ask for what's missing
-                # Only update state if we have other data to save
-                if update_state:
-                    # Don't update budget if it's missing and invalid
-                    updates_to_apply = {}
-                    for k, v in update_state.items():
-                        if k == "budget" and not is_budget_valid:
-                            continue  # Skip invalid budget
-                        updates_to_apply[k] = v
-                    if updates_to_apply:
-                        conversation_manager.update_data(user_id, **updates_to_apply)
-                
-                # Use AI response if it mentions the missing criteria, otherwise generate a helpful message
-                if ai_response:
-                    # Check if AI response mentions the missing criteria
-                    response_lower = ai_response.lower()
-                    mentions_missing = any(criterion in response_lower for criterion in missing_criteria)
-                    if mentions_missing:
-                        return ai_response
-                
-                # Generate helpful message about what's missing
-                if len(missing_criteria) == 1:
-                    criterion = missing_criteria[0]
-                    if criterion == "budget":
-                        budget_intent = state.data.get("budget_intent") if state and state.data else None
-                        if isinstance(budget_intent, dict):
-                            status = budget_intent.get("status")
-                            if status == "too_low":
-                                amount_value = budget_intent.get("normalized_value")
-                                if isinstance(amount_value, (int, float)):
-                                    amount_text = format_rupees(amount_value)
-                                else:
-                                    amount_text = str(budget_intent.get("raw_value", "That amount"))
-                                return (
-                                    f"{amount_text} is too low to find available cars. "
-                                    "Could you share your budget in lakhs instead? "
-                                    "For example: '8 lakh', '10 lakh', or '12 lakh'."
-                                )
-                            if status == "invalid_format":
-                                return (
-                                    "I couldn't quite understand that budget amount. "
-                                    "Please share it in lakhs (e.g., '8 lakh', '10 lakh')."
-                                )
-                        return "I need to know your budget to show you the best options! 💰\n\nWhat's your budget? (e.g., '8 lakh', '10 lakh', '5 lakh')"
-                    elif criterion == "brand":
-                        return "Which brand are you interested in? (e.g., 'Toyota', 'Honda', 'Maruti')"
-                    elif criterion == "car type":
-                        return "What type of car are you looking for? (e.g., 'Sedan', 'SUV', 'Hatchback')"
-                else:
-                    criteria_list = ", ".join(missing_criteria)
-                    return f"I still need a few more details: {criteria_list}. Could you please provide them?"
-            
-            # Use budget as max_price (show cars under or equal to budget)
-            min_price = None
-            max_price = budget
-            
-            try:
-                # Get total count of matching cars
-                total_count = await car_db.count_cars(
-                    brand=brand_for_query,
-                    car_type=car_type_for_query,
-                    min_price=min_price,
-                    max_price=max_price
-                )
-                
-                cars = await car_db.search_cars(
-                    brand=brand_for_query,
-                    car_type=car_type_for_query,
-                    min_price=min_price,
-                    max_price=max_price,
-                    limit=10
-                )
-                
-                if not cars:
-                    # No cars found - acknowledge clearly to avoid confusing the user
-                    conversation_manager.update_data(user_id, **update_state)
-                    return (
-                        "No car available for these criteria right now. "
-                        "Would you like me to tweak the search so we can try other options?"
-                    )
-                
-                # Store cars and update state
-                conversation_manager.update_data(
-                    user_id,
-                    cars=[c.to_dict() for c in cars],
-                    total_count=total_count,
-                    **update_state
-                )
-                conversation_manager.update_state(user_id, step="showing_cars")
-                
-                # Return formatted car list with total count
-                return format_car_list(cars, total_count)
-                
-            except Exception as e:
-                print(f"Error searching cars: {e}")
-                return f"I encountered an issue searching for cars. Please try again later. Error: {str(e)}"
+            return await _run_car_search(
+                user_id=user_id,
+                update_state=update_state,
+                extracted_data=extracted_data,
+                ai_response=ai_response,
+                available_brands=available_brands,
+                available_types=available_types,
+            )
     
         elif action == "answer_question":
             cars_data = state.data.get("cars", [])
@@ -923,7 +1206,15 @@ async def handle_browse_car_flow(
                 budget=None,
                 car_type=None,
                 cars=None,
-                selected_car=None
+                selected_car=None,
+                test_drive_name=None,
+                test_drive_phone=None,
+                test_drive_has_dl=None,
+                test_drive_location=None,
+                test_drive_home_address=None,
+                test_drive_date=None,
+                test_drive_time=None,
+                search_needs_adjustment=False
             )
             return ai_response if ai_response else (
                 "No problem! Let's start fresh. 🔄\n\n"
@@ -944,11 +1235,23 @@ async def handle_browse_car_flow(
                 previous_use_case_hint = state.data.get("last_use_case_hint") if state and state.data else None
                 existing_budget_value = state.data.get("budget") if state and state.data else None
                 existing_budget_valid = is_budget_value_valid(existing_budget_value)
+                invalid_rupee_amount = _detect_small_rupee_amount(message)
                 
                 def apply_budget_candidate(candidate_value: Any, source_label: str) -> None:
                     """Store valid budgets or capture invalid intents for future messaging."""
                     nonlocal existing_budget_valid
                     if candidate_value is None:
+                        return
+                    
+                    if invalid_rupee_amount is not None and "budget_intent" not in all_updates:
+                        all_updates["budget_intent"] = {
+                            "status": "too_low",
+                            "source": f"{source_label}_rupees",
+                            "normalized_value": invalid_rupee_amount,
+                            "raw_value": invalid_rupee_amount,
+                        }
+                        existing_budget_valid = False
+                        print(f"⚠️ [browse_car_flow] Detected rupee amount below threshold: {invalid_rupee_amount}")
                         return
                     
                     normalized_value = normalize_budget(candidate_value)
@@ -1030,6 +1333,8 @@ async def handle_browse_car_flow(
                         conversation_manager.update_data(user_id, **all_updates)
                     return "\n\n".join(availability_errors_collect)
                 if all_updates:
+                    if any(field in all_updates for field in ("brand", "car_type", "budget")):
+                        all_updates["search_needs_adjustment"] = False
                     conversation_manager.update_data(user_id, **all_updates)
                     # Refresh state after update
                     state = conversation_manager.get_state(user_id)
@@ -1053,12 +1358,18 @@ async def handle_browse_car_flow(
                         existing_brand = state.data.get("brand")
                         existing_type = state.data.get("car_type")
                         
-                        if not existing_brand and not existing_type:
-                            ai_response = "Great! I have your budget. Could you tell me which brand you're interested in, or would you like to see all brands?"
-                        elif not existing_brand:
-                            ai_response = "Perfect! I have your budget. Which brand are you interested in?"
-                        elif not existing_type:
-                            ai_response = "Excellent! I have your budget and brand. What type of car are you looking for? (e.g., Sedan, SUV, Hatchback) Or say 'all types' to see everything."
+                        # Check if brand/type are actually valid (not "All brands"/"All types")
+                        has_valid_brand = existing_brand and not is_all_brands_choice(existing_brand)
+                        has_valid_type = existing_type and not is_all_types_choice(existing_type)
+                        
+                        if not has_valid_brand and not has_valid_type:
+                            brand_prompt = _build_dynamic_brand_question(state, available_brands)
+                            type_prompt = _build_dynamic_car_type_question(state, available_types)
+                            ai_response = f"{brand_prompt}\n\n{type_prompt}"
+                        elif not has_valid_brand:
+                            ai_response = _build_dynamic_brand_question(state, available_brands)
+                        elif not has_valid_type:
+                            ai_response = _build_dynamic_car_type_question(state, available_types)
                         else:
                             # Everything is collected, should search
                             ai_response = "Perfect! I have all the information. Let me search for cars matching your criteria..."
@@ -1072,6 +1383,23 @@ async def handle_browse_car_flow(
                         ai_response = f"{ai_response}\n\n{use_case_text_to_append}"
                     else:
                         ai_response = use_case_text_to_append
+                
+                refreshed_state = conversation_manager.get_state(user_id)
+                if (
+                    refreshed_state
+                    and refreshed_state.step == "collecting_criteria"
+                    and not refreshed_state.data.get("search_needs_adjustment")
+                    and _has_complete_search_criteria(refreshed_state.data)
+                ):
+                    print("🔎 [browse_car_flow] All criteria collected but AI did not trigger search. Running search automatically.")
+                    return await _run_car_search(
+                        user_id=user_id,
+                        update_state={},
+                        extracted_data={},
+                        ai_response=None,
+                        available_brands=available_brands,
+                        available_types=available_types,
+                    )
                 
                 # Return AI-generated response (potentially overridden by safeguard)
                 return ai_response if ai_response else (
@@ -1088,9 +1416,11 @@ async def handle_browse_car_flow(
                 # Only update fields that have actual values (not None) to preserve existing data
                 all_updates = {}
                 phone_errors: List[str] = []
+                name_errors: List[str] = []
                 
                 # First, process update_state (from AI's update_state field)
                 if update_state:
+                    existing_name = current_data.get("test_drive_name")
                     for key, value in update_state.items():
                         if key == "test_drive_phone":
                             normalized_phone, error_message = normalize_indian_phone_number(value)
@@ -1098,14 +1428,30 @@ async def handle_browse_car_flow(
                                 all_updates["test_drive_phone"] = normalized_phone
                             elif error_message:
                                 phone_errors.append(error_message)
+                        elif key == "test_drive_name":
+                            if not _should_store_new_name(value, existing_name):
+                                continue
+                            normalized_name, error_message = normalize_name(value)
+                            if normalized_name:
+                                all_updates["test_drive_name"] = normalized_name
+                                existing_name = normalized_name
+                            elif error_message:
+                                name_errors.append(error_message)
                         elif key.startswith("test_drive_") and value is not None:
                             all_updates[key] = value
                 
                 # Then, process extracted_data (from AI's extracted_data field)
                 if extracted_data:
+                    existing_name = current_data.get("test_drive_name")
                     # Map extracted_data fields to state keys
-                    if extracted_data.get("name") and not current_data.get("test_drive_name"):
-                        all_updates["test_drive_name"] = extracted_data.get("name")
+                    if extracted_data.get("name") and _should_store_new_name(extracted_data.get("name"), existing_name):
+                        name_candidate = extracted_data.get("name")
+                        normalized_name, error_message = normalize_name(name_candidate)
+                        if normalized_name:
+                            all_updates["test_drive_name"] = normalized_name
+                            existing_name = normalized_name
+                        elif error_message:
+                            name_errors.append(error_message)
                     if extracted_data.get("phone") and not current_data.get("test_drive_phone"):
                         normalized_phone, error_message = normalize_indian_phone_number(extracted_data.get("phone"))
                         if normalized_phone:
@@ -1142,11 +1488,38 @@ async def handle_browse_car_flow(
                     # Refresh current_data after update
                     current_data = conversation_manager.get_state(user_id).data
                 
+                if name_errors and not current_data.get("test_drive_name"):
+                    return name_errors[-1]
+                
                 if phone_errors and not current_data.get("test_drive_phone"):
                     return phone_errors[-1]
                 
                 # If we're waiting for specific follow-ups, interpret the latest message accordingly
-                if current_step == "test_drive_phone":
+                if current_step == "test_drive_name":
+                    # If user already gave a valid name earlier but now sends a phone number, store it.
+                    existing_name = current_data.get("test_drive_name")
+                    normalized_phone_candidate, _ = normalize_indian_phone_number(message)
+                    if (
+                        normalized_phone_candidate
+                        and existing_name
+                        and _contains_letter(existing_name)
+                        and not _contains_letter(message)
+                    ):
+                        conversation_manager.update_data(user_id, test_drive_phone=normalized_phone_candidate)
+                        current_data = conversation_manager.get_state(user_id).data
+                    else:
+                        if not _contains_letter(message):
+                            return (
+                                "Looks like you shared a number. Could you please share your name "
+                                "(for example, 'Neha Rao') so I can finish the booking?"
+                            )
+                        normalized_name, error_message = normalize_name(message)
+                        if normalized_name:
+                            conversation_manager.update_data(user_id, test_drive_name=normalized_name)
+                            current_data = conversation_manager.get_state(user_id).data
+                        else:
+                            return error_message or "Please provide a valid name (at least 2 characters)."
+                elif current_step == "test_drive_phone":
                     normalized_phone, error_message = normalize_indian_phone_number(message)
                     if normalized_phone:
                         conversation_manager.update_data(user_id, test_drive_phone=normalized_phone)
@@ -1192,6 +1565,14 @@ async def handle_browse_car_flow(
                     f"Date: {test_drive_date}, Time: {test_drive_time}"
                 )
                 
+                if test_drive_name and not _contains_letter(test_drive_name):
+                    conversation_manager.update_data(user_id, test_drive_name=None)
+                    conversation_manager.update_state(user_id, step="test_drive_name")
+                    return (
+                        "Looks like I saved a number where your name should be. "
+                        "Could you share your name (for example, 'Neha Rao') so I can finish the booking?"
+                    )
+                
                 # Check if user just answered DL question in this message
                 message_lower = message.lower().strip()
                 if test_drive_has_dl is None:
@@ -1217,15 +1598,15 @@ async def handle_browse_car_flow(
                 if not test_drive_name:
                     # Need name
                     conversation_manager.update_state(user_id, step="test_drive_name")
-                    return ai_response if ai_response else (
+                    return (
                         "Perfect! Let's get your test drive booked! 🚗💨\n\n"
                         "To get started, could you please share your name?"
                     )
                 elif not test_drive_phone:
                     # Need phone
                     conversation_manager.update_state(user_id, step="test_drive_phone")
-                    return ai_response if ai_response else (
-                        f"Thanks, {test_drive_name}! Could you please share your 10-digit phone number (e.g., 9876543210)?"
+                    return (
+                        f"Thanks, {test_drive_name}! Could you please share your 10-digit phone number ?"
                     )
                 elif test_drive_has_dl is None:
                     # Need driving license info
@@ -1313,9 +1694,11 @@ async def handle_browse_car_flow(
                 # Build comprehensive updates from both update_state and extracted_data
                 all_updates = {}
                 phone_errors: List[str] = []
+                name_errors: List[str] = []
                 
                 # First, process update_state
                 if update_state:
+                    existing_name = current_data.get("test_drive_name")
                     for key, value in update_state.items():
                         if key == "test_drive_phone":
                             normalized_phone, error_message = normalize_indian_phone_number(value)
@@ -1323,13 +1706,29 @@ async def handle_browse_car_flow(
                                 all_updates["test_drive_phone"] = normalized_phone
                             elif error_message:
                                 phone_errors.append(error_message)
+                        elif key == "test_drive_name":
+                            if not _should_store_new_name(value, existing_name):
+                                continue
+                            normalized_name, error_message = normalize_name(value)
+                            if normalized_name:
+                                all_updates["test_drive_name"] = normalized_name
+                                existing_name = normalized_name
+                            elif error_message:
+                                name_errors.append(error_message)
                         elif key.startswith("test_drive_") and value is not None:
                             all_updates[key] = value
                 
                 # Then, process extracted_data
                 if extracted_data:
-                    if extracted_data.get("name") and not current_data.get("test_drive_name"):
-                        all_updates["test_drive_name"] = extracted_data.get("name")
+                    existing_name = current_data.get("test_drive_name")
+                    if extracted_data.get("name") and _should_store_new_name(extracted_data.get("name"), existing_name):
+                        name_candidate = extracted_data.get("name")
+                        normalized_name, error_message = normalize_name(name_candidate)
+                        if normalized_name:
+                            all_updates["test_drive_name"] = normalized_name
+                            existing_name = normalized_name
+                        elif error_message:
+                            name_errors.append(error_message)
                     if extracted_data.get("phone") and not current_data.get("test_drive_phone"):
                         normalized_phone, error_message = normalize_indian_phone_number(extracted_data.get("phone"))
                         if normalized_phone:
@@ -1364,10 +1763,36 @@ async def handle_browse_car_flow(
                     conversation_manager.update_data(user_id, **all_updates)
                     current_data = conversation_manager.get_state(user_id).data
                 
+                if name_errors and not current_data.get("test_drive_name"):
+                    return name_errors[-1]
+                
                 if phone_errors and not current_data.get("test_drive_phone"):
                     return phone_errors[-1]
                 
-                if current_step == "test_drive_phone":
+                if current_step == "test_drive_name":
+                    existing_name = current_data.get("test_drive_name")
+                    normalized_phone_candidate, _ = normalize_indian_phone_number(message)
+                    if (
+                        normalized_phone_candidate
+                        and existing_name
+                        and _contains_letter(existing_name)
+                        and not _contains_letter(message)
+                    ):
+                        conversation_manager.update_data(user_id, test_drive_phone=normalized_phone_candidate)
+                        current_data = conversation_manager.get_state(user_id).data
+                    else:
+                        if not _contains_letter(message):
+                            return (
+                                "Looks like you shared a number. Could you please share your name "
+                                "(for example, 'Neha Rao') so I can finish the booking?"
+                            )
+                        normalized_name, error_message = normalize_name(message)
+                        if normalized_name:
+                            conversation_manager.update_data(user_id, test_drive_name=normalized_name)
+                            current_data = conversation_manager.get_state(user_id).data
+                        else:
+                            return error_message or "Please provide a valid name (at least 2 characters)."
+                elif current_step == "test_drive_phone":
                     normalized_phone, error_message = normalize_indian_phone_number(message)
                     if normalized_phone:
                         conversation_manager.update_data(user_id, test_drive_phone=normalized_phone)
@@ -1400,17 +1825,25 @@ async def handle_browse_car_flow(
                 test_drive_time = current_data.get("test_drive_time")
                 selected_car = current_data.get("selected_car")
                 
+                if test_drive_name and not _contains_letter(test_drive_name):
+                    conversation_manager.update_data(user_id, test_drive_name=None)
+                    conversation_manager.update_state(user_id, step="test_drive_name")
+                    return (
+                        "Looks like I saved a number where your name should be. "
+                        "Could you share your name (for example, 'Neha Rao') so I can finish the booking?"
+                    )
+                
                 # Check what's missing
                 if not test_drive_name:
                     conversation_manager.update_state(user_id, step="test_drive_name")
-                    return ai_response if ai_response else (
+                    return (
                         "Perfect! Let's get your test drive booked! 🚗💨\n\n"
                         "To get started, could you please share your name?"
                     )
                 elif not test_drive_phone:
                     conversation_manager.update_state(user_id, step="test_drive_phone")
-                    return ai_response if ai_response else (
-                        f"Thanks, {test_drive_name}! Could you please share your 10-digit phone number (e.g., 9876543210)?"
+                    return (
+                        f"Thanks, {test_drive_name}! Could you please share your 10-digit phone number ?"
                     )
                 elif test_drive_has_dl is None:
                     conversation_manager.update_state(user_id, step="test_drive_dl")

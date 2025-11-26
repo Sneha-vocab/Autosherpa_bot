@@ -125,17 +125,15 @@ Provide an intelligent, conversational interface for car dealership operations v
    - General response generation
    - Car-related detection
 
-2. **Flow Handlers** (4 handlers)
+2. **Flow Handlers** (3 handlers)
    - `browse_car_flow.py` - Browse used cars
    - `car_valuation_flow.py` - Car valuation
    - `emi_flow.py` - EMI calculation
-   - `service_booking_flow.py` - Service booking
-
-3. **AI Analyzers** (4 analyzers)
+   
+3. **AI Analyzers** (3 analyzers)
    - `browse_car_analyzer.py` - Browse flow analysis
    - `car_valuation_analyzer.py` - Valuation analysis
    - `emi_analyzer.py` - EMI analysis
-   - `service_booking_analyzer.py` - Service booking analysis
 
 ### Layer 4: State Layer
 **Component**: `conversation_state.py`
@@ -211,10 +209,10 @@ Provide an intelligent, conversational interface for car dealership operations v
    intent_result = await extract_intent(message)
    
    # Route based on intent
-   if is_service_intent:
-       return await handle_service_booking_flow(...)
-   elif is_emi_intent:
+   if is_emi_intent:
        return await handle_emi_flow(...)
+   elif is_valuation_intent:
+       return await handle_car_valuation_flow(...)
    # ... etc
    ```
 
@@ -250,7 +248,6 @@ Check Active Flow State
         ▼
     Check Intent Type
         │
-        ├─► Service Intent ──► Service Booking Flow
         ├─► EMI Intent ──────► EMI Flow
         ├─► Valuation Intent ─► Valuation Flow
         ├─► Browse Intent ───► Browse Flow
@@ -266,7 +263,7 @@ Check Active Flow State
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│                    COMPONENT ARCHITECTURE                    │
+│                    COMPONENT ARCHITECTURE                   │
 └─────────────────────────────────────────────────────────────┘
 
 ┌─────────────────────────────────────────────────────────────┐
@@ -279,30 +276,36 @@ Check Active Flow State
 │  └──────────────────────────────────────────────────────┘  │
 └──────────────────────┬──────────────────────────────────────┘
                        │
-        ┌──────────────┼──────────────┬──────────────┐
-        │              │              │              │
-        ▼              ▼              ▼              ▼
-┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
-│ Intent       │ │ Browse Car   │ │ Valuation    │ │ EMI          │
-│ Service      │ │ Flow         │ │ Flow         │ │ Flow         │
-└──────┬───────┘ └──────┬───────┘ └──────┬───────┘ └──────┬───────┘
-       │                 │                │                │
-       ▼                 ▼                ▼                ▼
-┌──────────────┐ ┌──────────────┐ ┌──────────────┐ ┌──────────────┐
-│ Gemini LLM   │ │ Browse       │ │ Valuation    │ │ EMI          │
-│ (Intent)     │ │ Analyzer     │ │ Analyzer     │ │ Analyzer     │
-│              │ │ (Gemini LLM) │ │ (Gemini LLM) │ │ (Gemini LLM) │
-└──────────────┘ └──────┬───────┘ └──────┬───────┘ └──────┬───────┘
-                        │                │                │
-                        └────────────────┼────────────────┘
-                                           │
-                        ┌──────────────────┼──────────────────┐
-                        │                  │                  │
-                        ▼                  ▼                  ▼
-              ┌─────────────────┐ ┌──────────────┐ ┌──────────────┐
-              │ Conversation    │ │ Database     │ │ WhatsApp API │
-              │ State Manager   │ │ (PostgreSQL) │ │ (Meta)      │
-              └─────────────────┘ └──────────────┘ └──────────────┘
+        ┌──────────────┼──────────────┐
+        │              │              │
+        ▼              ▼              ▼
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│ Intent       │ │ Browse Car   │ │ Valuation    │
+│ Service      │ │ Flow         │ │ Flow         │
+└──────┬───────┘ └──────┬───────┘ └──────┬───────┘
+       │                 │                │
+       ▼                 ▼                ▼
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│ Gemini LLM   │ │ Browse       │ │ Valuation    │
+│ (Intent)     │ │ Analyzer     │ │ Analyzer     │
+│              │ │ (Gemini LLM) │ │ (Gemini LLM) │
+└──────┬───────┘ └──────┬───────┘ └──────┬───────┘
+       │                 │                │
+       ▼                 ▼                ▼
+┌──────────────┐ ┌──────────────┐ ┌──────────────┐
+│ EMI Flow     │ │ EMI Analyzer │ │ WhatsApp API │
+│ (Handler)    │ │ (Gemini LLM) │ │ (Meta)       │
+└──────┬───────┘ └──────┬───────┘ └──────┬───────┘
+       │                 │                │
+       └─────────────────┼────────────────┘
+                         │
+              ┌──────────┴──────────┐
+              │                     │
+              ▼                     ▼
+   ┌─────────────────┐   ┌──────────────┐
+   │ Conversation    │   │ Database     │
+   │ State Manager   │   │ (PostgreSQL) │
+   └─────────────────┘   └──────────────┘
 ```
 
 ### Component Details
@@ -324,13 +327,12 @@ Check Active Flow State
   - `is_car_related()` - Car-related detection
 - **Technology**: Google Gemini LLM
 
-#### 3. Flow Handlers (4 handlers)
+#### 3. Flow Handlers (3 handlers)
 - **Browse Car**: `handle_browse_car_flow()`
 - **Valuation**: `handle_car_valuation_flow()`
 - **EMI**: `handle_emi_flow()`
-- **Service Booking**: `handle_service_booking_flow()`
 
-#### 4. AI Analyzers (4 analyzers)
+#### 4. AI Analyzers (3 analyzers)
 Each analyzer provides:
 - `analyze_*_message()` - Extract information from messages
 - `generate_*_response()` - Generate contextual responses
@@ -342,7 +344,7 @@ Each analyzer provides:
 
 #### 6. Database (`database.py`)
 - **Class**: `CarDatabase`
-- **Operations**: `search_cars()`, `create_test_drive_booking()`, `create_service_booking()`
+- **Operations**: `search_cars()`, `create_test_drive_booking()`
 
 ---
 
@@ -399,7 +401,6 @@ Each analyzer provides:
    │       ▼
    │   Route Based on Intent
    │       │
-   │       ├─► Service Intent ──► Service Booking Flow
    │       ├─► EMI Intent ──────► EMI Flow
    │       ├─► Valuation Intent ─► Valuation Flow
    │       ├─► Browse Intent ───► Browse Flow
@@ -569,37 +570,6 @@ Complete / Restart
 3. **selecting_tenure**: Select loan tenure
 4. **showing_emi**: Display EMI options and result
 
-### 4. Service Booking Flow
-
-**State Machine**:
-```
-Initial
-  │
-  ▼
-showing_services
-  │ (Service options)
-  ▼
-collecting_vehicle_details
-  │ (Make, Model, Year, Registration)
-  ▼
-collecting_service_type
-  │ (Service type)
-  ▼
-collecting_customer_details
-  │ (Name, Phone)
-  ▼
-Booking Created
-```
-
-**Steps**:
-1. **showing_services**: Display service options
-2. **collecting_vehicle_details**: Collect vehicle info
-3. **collecting_service_type**: Collect service type
-4. **collecting_customer_details**: Collect customer info
-5. **Complete**: Create service booking
-
----
-
 ## State Management
 
 ### State Structure
@@ -608,7 +578,7 @@ Booking Created
 @dataclass
 class ConversationState:
     user_id: str                    # WhatsApp phone number
-    flow_name: str                  # "browse_car" | "car_valuation" | "emi" | "service_booking"
+    flow_name: str                  # "browse_car" | "car_valuation" | "emi"
     step: str                       # Current step in flow
     data: Dict[str, Any]            # Collected data
     timestamp: datetime             # Last activity timestamp
@@ -722,22 +692,6 @@ CREATE TABLE test_drive_bookings (
 );
 ```
 
-#### 3. Service Bookings Table
-```sql
-CREATE TABLE service_bookings (
-    id SERIAL PRIMARY KEY,
-    customer_name VARCHAR(200),
-    phone_number VARCHAR(20),
-    make VARCHAR(100),
-    model VARCHAR(100),
-    year INTEGER,
-    registration_number VARCHAR(20),
-    service_type VARCHAR(100),      -- Regular Service, Major Service, etc.
-    booking_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    status VARCHAR(20) DEFAULT 'pending'
-);
-```
-
 ### Database Operations
 
 **Class**: `CarDatabase`
@@ -751,8 +705,6 @@ CREATE TABLE service_bookings (
 - `search_cars()` - Search cars by criteria
 - `get_car_by_id()` - Get car by ID
 - `create_test_drive_booking()` - Create test drive booking
-- `create_service_booking()` - Create service booking
-
 ---
 
 ## API Architecture
@@ -872,8 +824,7 @@ Exception
 ├── ResponseGenerationError        # Response generation failures
 ├── BrowseCarAnalysisError         # Browse car analysis failures
 ├── CarValuationAnalysisError      # Valuation analysis failures
-├── EMIAnalysisError              # EMI analysis failures
-└── ServiceBookingAnalysisError   # Service booking analysis failures
+└── EMIAnalysisError              # EMI analysis failures
 ```
 
 ### Error Handling Strategy
@@ -1086,8 +1037,6 @@ final_autosherpa/
 ├── emi_flow.py                       # EMI calculation flow handler
 ├── emi_analyzer.py                   # AI analyzer for EMI flow
 │
-├── service_booking_flow.py           # Service booking flow handler
-├── service_booking_analyzer.py       # AI analyzer for service booking
 │
 ├── requirements.txt                  # Python dependencies
 ├── README.md                         # Project documentation
@@ -1111,10 +1060,8 @@ main.py
 │   └── browse_car_analyzer.py
 ├── car_valuation_flow.py
 │   └── car_valuation_analyzer.py
-├── emi_flow.py
-│   └── emi_analyzer.py
-└── service_booking_flow.py
-    └── service_booking_analyzer.py
+└── emi_flow.py
+    └── emi_analyzer.py
 ```
 
 ---

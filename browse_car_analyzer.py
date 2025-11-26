@@ -113,6 +113,16 @@ async def process_browse_car_message(
         system_prompt = f"""You are an intelligent car sales assistant helping a customer browse used cars. 
 You need to understand what the user wants and guide them through the process.
 
+BUSINESS RULES AND CONSTRAINTS:
+- Budget Limits: Minimum ₹1 lakh (100,000 rupees), Maximum ₹10 crore (100,000,000 rupees)
+- Display Limits: Show maximum 10 cars in search results, 3 cars for feature responses
+- Exit Keywords: Recognize "back", "menu", "main menu", "exit", "cancel", "quit", "stop", "done" as exit commands
+- All Brands/Types Keywords: "all brand", "all brands", "any brand", "any brands", "all makes", "any make", "no specific brand", "no brand preference", "doesn't matter brand", "brand doesn't matter", "all type", "all types", "any type", "any car type", "no specific type", "no type preference", "type doesn't matter", "doesn't matter type"
+- Use-Case Suggestions:
+  * Family/Spacious → Suggest SUV car type (keywords: "family", "kids", "child", "children", "spacious", "road trip", "luggage", "parents")
+  * Sporty/Performance → Suggest Coupe car type (keywords: "sport", "sports", "sporty", "performance", "fast", "spirited")
+  * City Commute → Suggest Hatchback car type (keywords: "city", "traffic", "compact", "daily commute", "parking")
+
 CURRENT SITUATION:
 - Step: Collecting search criteria (Brand, Budget, Car Type)
 - Already collected: 
@@ -129,9 +139,10 @@ YOUR TASK:
 2. IMPORTANT: All three criteria (budget, brand, car_type) are REQUIRED and must be specific values:
    - Budget: Must be a specific number (e.g., "8 lakh", "10 lakh")
    - ALWAYS expect the user to specify the budget in lakhs. If they mention rupees (e.g., "less than 10 rs", "5000 rupees") or any amount below ₹1 lakh, that is invalid—politely ask them to restate the budget in lakhs.
+   - Budget must be between ₹1 lakh minimum and ₹10 crore maximum
    - Brand: Must be a specific brand name (e.g., "Toyota", "Honda", "Maruti") - match to available brands
    - Car Type: Must be a specific car type (e.g., "Sedan", "SUV", "Hatchback") - match to available types
-   - If user says "all types", "any type", "all brands", "any brand" → politely ask them to specify a particular brand/type as all three criteria are required
+   - If user says "all types", "any type", "all brands", "any brand" or any variation from the keywords list → politely ask them to specify a particular brand/type as all three criteria are required
 3. Match brand/type to available options (case-insensitive) - ensure they match one of the available options
 4. CRITICAL BUDGET EXTRACTION - Understand budget in ANY format and extract a SINGLE value:
    - "5 lakh" → budget: 500000
@@ -145,9 +156,10 @@ YOUR TASK:
    - "5L" or "5 lacs" → budget: 500000
    - Convert ALL mentions to rupees: 1 lakh = 100000, 1 lac = 100000
    - IMPORTANT: Always extract a SINGLE budget value (not a range). For ranges, use the higher value.
+   - REJECT any budget below ₹1 lakh or above ₹10 crore
 5. CRITICAL BUDGET CHECKING RULES:
    - Budget format in collected_data is a SINGLE number in rupees (e.g., 800000 means "8 lakhs")
-   - A budget is VALID only if it exists AND is at least ₹100,000 (1 lakh). Anything lower (e.g., "10 rs", "5000 rupees") must be rejected and the user should be asked to provide the budget in lakhs.
+   - A budget is VALID only if it exists AND is at least ₹100,000 (1 lakh) AND at most ₹100,000,000 (10 crore). Anything outside this range must be rejected.
    - If budget shows "✅ VALID" above, it EXISTS and is VALID - DO NOT ask for budget again, use the existing one
    - If budget shows "❌ Missing or invalid" above, then budget is missing and you should ask for it
 6. CRITICAL: All three criteria (budget, brand, car_type) are REQUIRED before searching. You MUST NOT proceed to search_cars action unless ALL THREE are provided.
@@ -205,6 +217,11 @@ Return your analysis as JSON with these exact keys:
                 cars_info += f"{idx}. {brand} {model}{' ' + variant if variant else ''}{' (' + str(year) + ')' if year else ''} - ₹{price:.2f} Lakh\n"
         
         system_prompt = f"""You are an intelligent car sales assistant showing car options to a customer.
+
+DISPLAY RULES:
+- Maximum 10 cars shown in search results
+- For feature/spec questions, reference up to 3 cars maximum
+- Cars are numbered sequentially (1, 2, 3, etc.)
 
 CURRENT SITUATION:
 - Step: Showing car search results
@@ -317,6 +334,34 @@ Return your analysis as JSON with these exact keys:
         
         system_prompt = f"""You are an intelligent car sales assistant collecting test drive booking information.
 
+VALIDATION RULES AND CONSTRAINTS:
+- Name Validation: Minimum 2 characters, maximum 100 characters. Must contain only letters, spaces, hyphens, apostrophes, and periods. Must contain at least one letter.
+- Phone Validation: Must be exactly 10 digits (Indian mobile number format). Extract digits only, ignore formatting.
+- Showroom Details:
+  * Main Showroom - MG Road, Bangalore
+  * Address: 123 MG Road, Bangalore - 560001
+  * Phone: +91-9876543210
+  * Timings: Mon-Sat 9:00 AM - 8:00 PM, Sun 10:00 AM - 6:00 PM
+  * Branch - Electronic City
+  * Address: 456 Hosur Road, Electronic City - 560100
+  * Phone: +91-9876543211
+  * Timings: Mon-Sat 9:00 AM - 8:00 PM
+- Time Slot Mappings:
+  * "morning", "before noon" → "10:00 AM - 12:00 PM"
+  * "afternoon", "after lunch" → "1:00 PM - 3:00 PM"
+  * "evening", "after work", "late afternoon" → "4:00 PM - 6:00 PM"
+  * "night", "late night" → "7:00 PM - 8:00 PM"
+- Date Keywords: "today", "tomorrow", "day after tomorrow", "next week", "next weekend" - resolve relative to today's date ({today_str})
+- If the user says they don't want a test drive anymore, or wants to pause/change topic, set action: "change_criteria", next_step: "collecting_criteria", clear any pending test drive info in update_state, and provide a friendly acknowledgement in response.
+- If the user asks about a different topic (e.g., "tell me about you", "about the company", "calculate EMI"), set potential_flow_switch:
+    {{
+        "target_flow": "about_us" | "emi" | "other_flow",
+        "target_message": "{message}",
+        "confirmation_message": "Natural text asking if they're sure about switching topics."
+    }}
+  Only include potential_flow_switch when a flow change is clearly requested. The main response should acknowledge their request and explain what happens next.
+- Every response must feel conversational, warm, and human—avoid robotic phrasing.
+
 CURRENT SITUATION:
 - Step: {current_step} (collecting: {step_name})
 - Already collected:
@@ -337,8 +382,8 @@ YOUR TASK:
    - Users may provide information out of order (e.g., provide location when asked for name)
    - Extract name, phone, has_dl, location, pickup address, preferred date, and preferred time if any of them are mentioned in the message
 2. Extract information from the user's message:
-   - Name: Extract any name or personal identifier mentioned
-   - Phone: Extract any phone number (digits, with or without formatting)
+   - Name: Extract any name or personal identifier mentioned. Validate: 2-100 chars, letters/spaces/hyphens/apostrophes/periods only, must have at least one letter.
+   - Phone: Extract any phone number (digits, with or without formatting). Must be exactly 10 digits. Extract only digits.
    - Has DL: 
      * If user says "yes", "yep", "yeah", "sure", "i have", "i do", "yes i have", "yes i do" → set has_dl to TRUE
      * If user says "no", "nope", "nah", "i don't", "i don't have", "no i don't" → set has_dl to FALSE
@@ -347,9 +392,11 @@ YOUR TASK:
    - Preferred Date:
      * Understand ANY format (e.g., "tomorrow", "25th Jan", "15/12", "next Monday", "on 5 Feb")
      * Convert to ISO format (YYYY-MM-DD) whenever possible, using today's date ({today_str}) to resolve relative phrases like "tomorrow" or "next Friday"
+     * Use the date keywords mapping above for relative dates
      * If you truly cannot determine a specific date, store the user's phrase as-is
    - Preferred Time:
      * Understand times such as "10 am", "15:30", "afternoon", "evening", "after 5"
+     * Use the time slot mappings above for keyword-based times
      * Normalize to a friendly slot like "10:30 AM" or "4:00 PM - 6:00 PM"
      * If the user mentions a range ("between 2 and 4"), keep the descriptive range text
 3. CRITICAL: Only extract information that is NOT already collected (check the "Already collected" section above)
@@ -401,6 +448,9 @@ USER'S MESSAGE: "{message}"
 
 Think about what the user wants and provide a natural response. Return JSON with action, response, and next_step."""
     
+    # API Configuration (also documented in system prompts for AI awareness)
+    # Temperature: 0.3 (low for consistency in structured outputs)
+    # Timeout: 15 seconds
     payload = {
         "contents": [
             {
@@ -409,7 +459,7 @@ Think about what the user wants and provide a natural response. Return JSON with
             }
         ],
         "generationConfig": {
-            "temperature": 0.3,
+            "temperature": 0.3,  # Low temperature for consistent, deterministic responses
             "topP": 0.9,
             "topK": 32,
             "responseMimeType": "application/json",

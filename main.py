@@ -406,7 +406,7 @@ async def handle_status_update(status: dict):
 def detect_intent_from_message(text: str, intent_result: IntentResult) -> Optional[str]:
     """
     Detect which flow intent the message indicates.
-    Returns: 'browse_car', 'car_valuation', 'emi', 'service_booking', or None
+    Returns: 'browse_car', 'car_valuation', 'emi', or None
     """
     intent_lower = intent_result.intent.lower()
     text_lower = text.lower()
@@ -422,19 +422,6 @@ def detect_intent_from_message(text: str, intent_result: IntentResult) -> Option
     )
     if is_browse_intent:
         return "browse_car"
-    
-    # Check for service booking intent
-    service_keywords = ["book service", "service booking", "book a service", "servicing", "repair", "maintenance"]
-    is_service_intent = (
-        ("service" in intent_lower and "book" in intent_lower) or
-        ("booking" in intent_lower and "service" in text_lower) or
-        ("repair" in intent_lower or "repair" in text_lower) or
-        ("servicing" in intent_lower or "servicing" in text_lower) or
-        ("maintenance" in intent_lower or "maintenance" in text_lower) or
-        any(keyword in text_lower for keyword in service_keywords)
-    )
-    if is_service_intent:
-        return "service_booking"
     
     # Check for EMI intent
     emi_keywords = ["emi", "loan", "installment", "finance", "down payment", "monthly payment", "monthly emi", "calculate emi"]
@@ -469,6 +456,55 @@ def detect_intent_from_message(text: str, intent_result: IntentResult) -> Option
         return "car_valuation"
     
     return None
+
+
+def _looks_like_explicit_browse_request(message: Optional[str]) -> bool:
+    """Return True if the user explicitly asks to browse/buy cars."""
+    if not message:
+        return False
+    normalized = message.strip().lower()
+    if not normalized:
+        return False
+    
+    direct_keywords = [
+        "browse car",
+        "browse cars",
+        "browse used car",
+        "show me cars",
+        "show used cars",
+        "find cars",
+        "find a car",
+        "search cars",
+        "car options",
+        "car recommendations",
+        "car listings",
+        "need a car",
+        "need car options",
+        "looking for a car",
+        "looking for cars",
+        "looking to buy",
+        "buy a car",
+        "buy car",
+        "buy used car",
+    ]
+    if any(keyword in normalized for keyword in direct_keywords):
+        return True
+    
+    if "buy" in normalized:
+        car_tokens = [
+            "car",
+            "cars",
+            "suv",
+            "sedan",
+            "hatchback",
+            "mpv",
+            "vehicle",
+            "ride",
+        ]
+        if any(token in normalized for token in car_tokens):
+            return True
+    
+    return False
 
 
 async def process_text_message(from_number: str, text: str, message_id: str):
@@ -536,22 +572,11 @@ async def process_text_message(from_number: str, text: str, message_id: str):
         is_browse_intent = detected_intent == "browse_car" and confidence >= 0.5
         is_valuation_intent = detected_intent == "car_valuation" and confidence >= 0.5
         is_emi_intent = detected_intent == "emi" and confidence >= 0.5
-        is_service_intent = detected_intent == "service_booking" and confidence >= 0.5
         
         # Allow certain flows to handle related intents internally without forcing a switch
         skip_auto_switch = False
         if state and state.flow_name == "browse_car":
             if is_emi_intent:
-                # Browse flow already understands "calculate EMI" and preserves the selected car
-                # for the EMI flow, so let it handle the intent to avoid losing context.
-                skip_auto_switch = True
-            elif (
-                is_service_intent
-                and (state.step or "").startswith("test_drive_")
-            ):
-                # During test-drive scheduling, the user might mention "service" or "home pickup",
-                # which sometimes gets misclassified as a service booking intent. Keep them in the
-                # current browse/test-drive flow until they explicitly exit.
                 skip_auto_switch = True
         elif (
             state
@@ -561,8 +586,11 @@ async def process_text_message(from_number: str, text: str, message_id: str):
         ):
             # While collecting valuation info, user messages often mention brands/models
             # that the global intent detector may misclassify as browse requests.
-            # Keep the user in valuation flow unless they explicitly exit.
-            skip_auto_switch = True
+            # Only skip auto-switch if the latest message does NOT look like an explicit browse request.
+            if _looks_like_explicit_browse_request(text):
+                print("🔄 [process_text_message] Explicit browse request detected while in valuation flow – allowing switch.")
+            else:
+                skip_auto_switch = True
         
         # If user wants to switch flows, clear current state and route to new flow
         if state and state.flow_name and not skip_auto_switch:
@@ -578,9 +606,6 @@ async def process_text_message(from_number: str, text: str, message_id: str):
             elif is_emi_intent and state.flow_name != "emi":
                 should_switch = True
                 target_flow = "emi"
-            elif is_service_intent and state.flow_name != "service_booking":
-                should_switch = True
-                target_flow = "service_booking"
             
             if should_switch:
                 print(f"🔄 [process_text_message] Flow switch detected: {state.flow_name} → {target_flow}")
@@ -609,9 +634,6 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                     elif target_flow == "emi":
                         from emi_flow import handle_emi_flow
                         response_text = await handle_emi_flow(from_number, text, intent_result)
-                    elif target_flow == "service_booking":
-                        from service_booking_flow import handle_service_booking_flow
-                        response_text = await handle_service_booking_flow(from_number, text, intent_result)
                     else:
                         raise ValueError(f"Unknown target flow: {target_flow}")
                     
@@ -694,23 +716,6 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 traceback.print_exc()
                 # Fall through to normal processing
         
-        if state and state.flow_name == "service_booking":
-            # User is in service booking flow, handle it directly
-            # Pass intent_result so flow handler can use it for better context understanding
-            try:
-                from service_booking_flow import handle_service_booking_flow
-                response_text = await handle_service_booking_flow(from_number, text, intent_result)
-                result = await send_whatsapp_message(from_number, response_text)
-                if result is None:
-                    print(f"⚠️ [process_text_message] WARNING: Failed to send service booking flow response to {from_number}")
-                else:
-                    print(f"Service booking flow response sent to {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"❌ [process_text_message] Error in service booking flow: {flow_exc}")
-                import traceback
-                traceback.print_exc()
-                # Fall through to normal processing
         
         # Step 4: Route to appropriate flow based on AI-detected intent (if not already in a flow)
         # Use AI intent detection exclusively - no keyword matching
@@ -766,22 +771,6 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                     traceback.print_exc()
                     # Fall through to normal processing
             
-            elif is_service_intent:
-                # Route to service booking flow
-                try:
-                    from service_booking_flow import handle_service_booking_flow
-                    response_text = await handle_service_booking_flow(from_number, text, intent_result)
-                    result = await send_whatsapp_message(from_number, response_text)
-                    if result is None:
-                        print(f"⚠️ [process_text_message] WARNING: Failed to send service booking flow response to {from_number}")
-                    else:
-                        print(f"✅ [process_text_message] Service booking flow initiated for {from_number}")
-                    return
-                except Exception as flow_exc:
-                    print(f"❌ [process_text_message] Error initiating service booking flow: {flow_exc}")
-                    import traceback
-                    traceback.print_exc()
-                    # Fall through to normal processing
         
         # Step 6: Determine if the query is car-related
         car_related = is_car_related(intent_result, text)
