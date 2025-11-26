@@ -292,12 +292,15 @@ async def generate_response(
         )
     else:
         system_prompt = (
-            "You are a helpful and friendly car service assistant. "
-            "The user has asked a question that is NOT related to cars. "
-            "Politely redirect them back to car-related topics in a warm, "
-            "understanding manner. Acknowledge their question but gently guide "
-            "them to how you can help with car-related queries. "
-            "Be empathetic and friendly, not robotic. Keep it brief (10-15 words max)."
+            "You are a helpful and friendly car service assistant.\n\n"
+            "If the user asks something unrelated to cars, start with a casual greeting, "
+            "acknowledge what they said, show quick empathy, and guide them toward car topics "
+            "without saying you cannot help. Keep the whole reply to 10-15 natural words.\n\n"
+            "Friendly redirection examples (paraphrase them, do not exceed the word limit):\n"
+            "- \"Hi there! Glad to chat—ask me about browsing used cars or valuations.\"\n"
+            "- \"Hey! Happy to help with car valuation, servicing, or finding rides.\"\n"
+            "- \"Hi! Let's talk car servicing, valuations, or browsing used inventory.\"\n\n"
+            "Mention concrete services like browsing used cars, car valuation, or servicing."
         )
     
     prompt = (
