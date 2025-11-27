@@ -568,16 +568,28 @@ async def process_text_message(from_number: str, text: str, message_id: str):
         confidence = intent_result.confidence
         
         # Determine flow based on AI-detected intent
-        # Only consider switching if confidence is reasonable (>= 0.5) to avoid false switches
-        is_browse_intent = detected_intent == "browse_car" and confidence >= 0.5
-        is_valuation_intent = detected_intent == "car_valuation" and confidence >= 0.5
-        is_emi_intent = detected_intent == "emi" and confidence >= 0.5
+        # Use higher confidence threshold when user is already in an active flow to prevent unwanted switches
+        # This ensures continuation messages (e.g., "Honda" when asked for brand) don't trigger flow switches
+        base_confidence_threshold = 0.5
+        active_flow_threshold = 0.75  # Higher threshold when already in a flow
+        
+        confidence_threshold = active_flow_threshold if (state and state.flow_name) else base_confidence_threshold
+        
+        is_browse_intent = detected_intent == "browse_car" and confidence >= confidence_threshold
+        is_valuation_intent = detected_intent == "car_valuation" and confidence >= confidence_threshold
+        is_emi_intent = detected_intent == "emi" and confidence >= confidence_threshold
+        
+        if state and state.flow_name and confidence_threshold == active_flow_threshold:
+            print(f"🔵 [process_text_message] Using higher confidence threshold ({active_flow_threshold}) for flow switching since user is in active flow: {state.flow_name}")
         
         # Allow certain flows to handle related intents internally without forcing a switch
+        # This prevents continuation messages (e.g., "Honda" when asked for brand) from triggering flow switches
         skip_auto_switch = False
         if state and state.flow_name == "browse_car":
+            # Browse car flow can handle EMI intents internally
             if is_emi_intent:
                 skip_auto_switch = True
+                print(f"🔵 [process_text_message] Skipping flow switch - browse_car flow can handle EMI intent internally")
         elif (
             state
             and state.flow_name == "car_valuation"
@@ -591,6 +603,26 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                 print("🔄 [process_text_message] Explicit browse request detected while in valuation flow – allowing switch.")
             else:
                 skip_auto_switch = True
+                print(f"🔵 [process_text_message] Skipping flow switch - user is providing car details in valuation flow")
+        elif (
+            state
+            and state.flow_name == "car_valuation"
+            and (state.step or "") in ["collecting_info", "confirming_details"]
+        ):
+            # When collecting or confirming details, user responses are likely continuations, not flow switches
+            # Only allow switch if confidence is very high (>= 0.8) and intent is clearly different
+            if confidence < 0.8:
+                skip_auto_switch = True
+                print(f"🔵 [process_text_message] Skipping flow switch - low confidence ({confidence:.2f}) during info collection")
+        elif (
+            state
+            and state.flow_name == "emi"
+            and (state.step or "") in ["selecting_car", "down_payment", "tenure"]
+        ):
+            # When in EMI flow collecting info, prevent switches unless very confident
+            if confidence < 0.8:
+                skip_auto_switch = True
+                print(f"🔵 [process_text_message] Skipping flow switch - low confidence ({confidence:.2f}) during EMI info collection")
         
         # If user wants to switch flows, clear current state and route to new flow
         if state and state.flow_name and not skip_auto_switch:
