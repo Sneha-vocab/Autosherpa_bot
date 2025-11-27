@@ -71,16 +71,21 @@ async def extract_intent(
         ValueError: If ``message_text`` is empty.
         IntentExtractionError: If the Gemini API call fails.
     """
-
+    print(f"🔵 [intent_extractor] Extracting intent for message: '{message_text}'")
     if not message_text or not message_text.strip():
+        print(f"🔴 [intent_extractor] Error: Empty message text")
         raise ValueError("Message text must be a non-empty string")
 
-    api_key = os.getenv("GOOGLE_API_KEY")
+    api_key = "AIzaSyAXAbZupG0XawzVNmPk_7Qr16V6Yc713pA"
+    print(f"🔵 [intent_extractor] Using API key: {'set' if api_key else 'not set'}")
     if not api_key:
+        print(f"🔴 [intent_extractor] Error: GOOGLE_API_KEY is not configured")
         raise IntentExtractionError("GOOGLE_API_KEY is not configured")
 
-    resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    resolved_model =  DEFAULT_GEMINI_MODEL
     url = _API_URL_TEMPLATE.format(model=resolved_model)
+    print(f"🔵 [intent_extractor] Using model: {resolved_model}")
+    print(f"🔵 [intent_extractor] API URL: {url}")
 
     payload = {
         "contents": [
@@ -100,7 +105,7 @@ async def extract_intent(
             "responseMimeType": "application/json",
         },
     }
-
+    print(f"🔵 [intent_extractor] Payload: {json.dumps(payload, indent=2)}")
     request_context = {
         "method": "POST",
         "url": url,
@@ -109,7 +114,7 @@ async def extract_intent(
         "json": payload,
         "timeout": timeout,
     }
-
+    print(f"🔵 [intent_extractor] Request context: {request_context}")
     try:
         if client:
             response = await client.request(**request_context)
@@ -274,11 +279,11 @@ async def generate_response(
     Raises:
         ResponseGenerationError: If response generation fails.
     """
-    api_key = os.getenv("GOOGLE_API_KEY")
+    api_key = "AIzaSyAXAbZupG0XawzVNmPk_7Qr16V6Yc713pA"
     if not api_key:
         raise ResponseGenerationError("GOOGLE_API_KEY is not configured")
     
-    resolved_model = model or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+    resolved_model =  DEFAULT_GEMINI_MODEL
     url = _API_URL_TEMPLATE.format(model=resolved_model)
     
     # Build context-aware prompt
