@@ -937,9 +937,9 @@ def build_feature_response(
 
 
 async def handle_browse_car_flow(
-    user_id: str,
-    message: str,
-    intent_result: Any
+    user_id: str = "default_user",
+    message: str = "",
+    intent_result: Any = None,
 ) -> str:
     """Handle the browse used car flow using AI-driven system prompts.
     
@@ -947,6 +947,7 @@ async def handle_browse_car_flow(
     about what action to take, rather than using manual if/else logic.
     """
     state = conversation_manager.get_state(user_id)
+    print(f"🔵 [browse_car_flow] Incoming message: '{message}'")
     
     # Check for exit/back to main menu (whole word match only)
     # Use word boundaries to avoid false matches (e.g., "back" in "Hatchback")

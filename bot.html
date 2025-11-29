@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Simple Intent Chatbot</title>
+
+<style>
+    body {
+        font-family: Arial, sans-serif;
+        margin: 40px;
+        background: #f4f4f4;
+    }
+
+    #chat-container {
+        width: 100%;
+        max-width: 600px;
+        margin: auto;
+        background: white;
+        padding: 20px;
+        border-radius: 10px;
+        box-shadow: 0 0 10px rgba(0,0,0,0.1);
+    }
+
+    .message-box {
+        margin-bottom: 20px;
+    }
+
+    .label {
+        font-weight: bold;
+        margin-bottom: 6px;
+        display: block;
+    }
+
+    .input-message {
+        width: 100%;
+        padding: 12px;
+        font-size: 16px;
+        border-radius: 6px;
+        border: 1px solid #ccc;
+        box-sizing: border-box;
+    }
+
+    .response-box {
+        margin-top: 10px;
+        padding: 12px;
+        background: #e7f5ff;
+        border-radius: 6px;
+        border-left: 4px solid #0094ff;
+        font-size: 15px;
+    }
+
+    button {
+        margin-top: 10px;
+        padding: 10px 20px;
+        font-size: 16px;
+        border: none;
+        background: #007cff;
+        color: white;
+        border-radius: 6px;
+        cursor: pointer;
+    }
+
+    button:hover {
+        background: #005fcc;
+    }
+</style>
+</head>
+
+<body>
+
+<div id="chat-container">
+    <h2>Intent Extraction Chatbot</h2>
+
+    <!-- where chat messages will appear -->
+    <div id="chat"></div>
+
+    <!-- first input box -->
+    <div class="message-box">
+        <label class="label">Your message:</label>
+        <input class="input-message" id="input-0" placeholder="Type here..." />
+        <button onclick="sendMessage(0)">Send</button>
+    </div>
+</div>
+
+<script>
+const API_URL = "http://localhost:8003/extract-intent";  // your API
+
+let msgCounter = 1;
+
+// Called when user presses "Send"
+async function sendMessage(index) {
+    const inputEl = document.getElementById("input-" + index);
+    const message = inputEl.value.trim();
+
+    if (!message) return alert("Please type a message");
+
+    // Disable UI for this message
+    inputEl.disabled = true;
+
+    // Call your FastAPI endpoint
+    let responseText = "";
+    try {
+        const res = await fetch(API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message_text: message })
+        });
+
+        const data = await res.json();
+        if (data.error) {
+            responseText = "ERROR: " + data.error;
+        } else {
+            responseText = JSON.stringify(data.response_from_flow, null, 2);
+        }
+    } catch (err) {
+        responseText = "ERROR: " + err.message;
+    }
+
+    // Show response under the input box
+    const responseBox = document.createElement("div");
+    responseBox.className = "response-box";
+    responseBox.innerText = responseText;
+    inputEl.parentElement.appendChild(responseBox);
+
+    // Create a new message box for next input
+    addNewInputBox();
+}
+
+// Creates a fresh input field after each response
+function addNewInputBox() {
+    const chat = document.getElementById("chat");
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "message-box";
+
+    wrapper.innerHTML = `
+        <label class="label">Your message:</label>
+        <input class="input-message" id="input-${msgCounter}" placeholder="Type here..." />
+        <button onclick="sendMessage(${msgCounter})">Send</button>
+    `;
+
+    chat.appendChild(wrapper);
+    msgCounter++;
+}
+</script>
+
+</body>
+</html>

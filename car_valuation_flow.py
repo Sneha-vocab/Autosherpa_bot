@@ -325,9 +325,9 @@ def _format_additional_details_message(state_data: Dict[str, Any]) -> str:
 
 
 async def handle_car_valuation_flow(
-    user_id: str,
-    message: str,
-    intent_result: Any
+    user_id: str = "default_user",
+    message: str = "",
+    intent_result: Any = None   
 ) -> str:
     """Handle the car valuation flow using AI-driven system prompts."""
     state = conversation_manager.get_state(user_id)
