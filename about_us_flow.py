@@ -11,13 +11,15 @@ from about_us_analyzer import (
 def format_about_us_menu() -> str:
     """Format About Us main menu."""
     return (
-        "Welcome to Sherpa Hyundai! Here's what you'd like to know about us:\n\n"
-        "1. 📖 Our Company Story\n"
-        "2. ⭐ Why Choose Us\n"
-        "3. 📍 Our Locations\n"
-        "4. 🛠️ Our Services\n"
-        "5. 🏆 Achievements & Awards\n"
-        "6. 📞 Contact Our Team"
+        "Welcome to Sherpa Hyundai! I'm here to help you learn about us. "
+        "You can ask me about:\n\n"
+        "📖 Our Company Story\n"
+        "⭐ Why Choose Us\n"
+        "📍 Our Locations\n"
+        "🛠️ Our Services\n"
+        "🏆 Achievements & Awards\n"
+        "📞 Contact Our Team\n\n"
+        "What would you like to know?"
     )
 
 
@@ -41,11 +43,7 @@ def format_company_story() -> str:
         "To be the most loved and recommended Hyundai dealership in South India — trusted for "
         "both our people and our processes.\n\n"
         "*Want to explore more?*\n"
-        "• ⭐ Why Choose Us\n"
-        "• 📍 Our Locations\n"
-        "• 🛠️ Our Services\n"
-        "• 🏆 Achievements & Awards\n"
-        "• ⬅️ Back to main menu"
+        "Just ask me about our locations, services, achievements, or anything else you'd like to know!"
     )
 
 
@@ -75,10 +73,7 @@ def format_why_choose_us() -> str:
         "• Genuine spare parts\n"
         "• Regular maintenance reminders\n\n"
         "*Want to know more?*\n"
-        "1. 📍 Visit our showroom\n"
-        "2. 🚗 Browse Used Cars\n"
-        "3. 📞 Contact Us\n"
-        "4. ⬅️ Back to main menu"
+        "Feel free to ask about our locations, browse cars, or contact our team!"
     )
 
 
@@ -105,9 +100,7 @@ def format_locations() -> str:
         "✅ Bring valid ID for test drives\n"
         "✅ Our team will be ready to assist you\n\n"
         "*Ready to visit?*\n"
-        "1. 📞 Call to confirm visit\n"
-        "2. 🚗 Browse cars online first\n"
-        "3. ⬅️ Back to main menu"
+        "Just let me know if you'd like to call us, browse cars online, or need any other information!"
     )
 
 
@@ -146,10 +139,7 @@ def format_services() -> str:
         "✅ RTO support\n"
         "✅ Documentation help for resale or exchange\n\n"
         "*Want to explore a service in detail?*\n"
-        "1. 🔧 Book a Service\n"
-        "2. 🚗 Browse Used Cars\n"
-        "3. 📞 Talk to Our Team\n"
-        "4. ⬅️ Back to main menu"
+        "Just ask me to book a service, browse cars, or connect with our team!"
     )
 
 
@@ -194,19 +184,22 @@ def format_callback_time_options() -> str:
     """Format callback time slot options."""
     return (
         "Perfect! Our team will call you back. What's the best time to reach you?\n\n"
-        "1. 🌅 Morning (9 AM - 12 PM)\n"
-        "2. ☀️ Afternoon (12 PM - 4 PM)\n"
-        "3. 🌆 Evening (4 PM - 8 PM)"
+        "You can choose:\n"
+        "🌅 Morning (9 AM - 12 PM)\n"
+        "☀️ Afternoon (12 PM - 4 PM)\n"
+        "🌆 Evening (4 PM - 8 PM)\n\n"
+        "Just let me know your preferred time!"
     )
 
 
 def format_callback_details_prompt() -> str:
     """Format callback details collection prompt."""
     return (
-        "Great! Please provide your details:\n\n"
-        "1. Your Name:\n"
-        "2. Phone Number:\n"
-        "3. What do you need help with?"
+        "Great! Please share your details:\n\n"
+        "• Your Name\n"
+        "• Phone Number\n"
+        "• What do you need help with?\n\n"
+        "You can share all at once or one at a time!"
     )
 
 
@@ -281,12 +274,8 @@ async def handle_about_us_flow(
         if update_state:
             conversation_manager.update_data(user_id, **update_state)
         
-        # Handle different actions
-        if action == "show_menu" or state.step == "showing_menu":
-            conversation_manager.update_state(user_id, step="showing_menu")
-            return format_about_us_menu()
-        
-        elif action == "show_company_story":
+        # Handle different actions - check specific actions first, then fallback to menu
+        if action == "show_company_story":
             conversation_manager.update_state(user_id, step="showing_company_story")
             return format_company_story()
         
@@ -310,9 +299,11 @@ async def handle_about_us_flow(
             conversation_manager.update_state(user_id, step="contacting_team")
             return (
                 "I'd be happy to connect you with our team! How would you like to get in touch?\n\n"
-                "1. 📞 Call us now\n"
-                "2. 📲 Request a callback\n"
-                "3. 📍 Visit our showroom"
+                "You can:\n"
+                "📞 Call us directly\n"
+                "📲 Request a callback\n"
+                "📍 Visit our showroom\n\n"
+                "Just let me know what you prefer!"
             )
         
         elif action == "show_call_numbers":
@@ -364,6 +355,11 @@ async def handle_about_us_flow(
         elif action == "stay":
             # Stay in current step, return AI response
             return ai_response if ai_response else "How can I help you further?"
+        
+        elif action == "show_menu":
+            # Explicitly show menu
+            conversation_manager.update_state(user_id, step="showing_menu")
+            return format_about_us_menu()
         
         else:
             # Default: return AI response or show menu

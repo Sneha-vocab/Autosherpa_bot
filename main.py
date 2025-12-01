@@ -578,6 +578,7 @@ async def process_text_message(from_number: str, text: str, message_id: str):
         is_browse_intent = detected_intent == "browse_car" and confidence >= confidence_threshold
         is_valuation_intent = detected_intent == "car_valuation" and confidence >= confidence_threshold
         is_emi_intent = detected_intent == "emi" and confidence >= confidence_threshold
+        is_about_us_intent = detected_intent == "about_us" and confidence >= confidence_threshold
         
         if state and state.flow_name and confidence_threshold == active_flow_threshold:
             print(f"🔵 [process_text_message] Using higher confidence threshold ({active_flow_threshold}) for flow switching since user is in active flow: {state.flow_name}")
@@ -638,6 +639,9 @@ async def process_text_message(from_number: str, text: str, message_id: str):
             elif is_emi_intent and state.flow_name != "emi":
                 should_switch = True
                 target_flow = "emi"
+            elif is_about_us_intent and state.flow_name != "about_us":
+                should_switch = True
+                target_flow = "about_us"
             
             if should_switch:
                 print(f"🔄 [process_text_message] Flow switch detected: {state.flow_name} → {target_flow}")
@@ -666,6 +670,9 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                     elif target_flow == "emi":
                         from emi_flow import handle_emi_flow
                         response_text = await handle_emi_flow(from_number, text, intent_result)
+                    elif target_flow == "about_us":
+                        from about_us_flow import handle_about_us_flow
+                        response_text = await handle_about_us_flow(from_number, text, intent_result)
                     else:
                         raise ValueError(f"Unknown target flow: {target_flow}")
                     
@@ -690,63 +697,83 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                     conversation_manager.clear_state(from_number)
                     # Fall through to normal processing
         
-        # Check if there's a pending flow switch that needs confirmation
-        if state and state.pending_flow_switch:
-            # User is responding to a confirmation prompt - let the current flow handle it
-            print(f"🔵 [process_text_message] Pending flow switch detected: {state.pending_flow_switch.get('target_flow')}")
-        
-        if state and state.flow_name == "browse_car":
-            # User is in browse car flow, handle it directly
-            # Pass intent_result so flow handler can use it for better context understanding
-            try:
-                response_text = await handle_browse_car_flow(from_number, text, intent_result)
-                result = await send_whatsapp_message(from_number, response_text)
-                if result is None:
-                    print(f"⚠️ [process_text_message] WARNING: Failed to send browse car flow response to {from_number}")
-                else:
-                    print(f"Browse car flow response sent to {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"❌ [process_text_message] Error in browse car flow: {flow_exc}")
-                import traceback
-                traceback.print_exc()
-                # Fall through to normal processing
-        
-        if state and state.flow_name == "car_valuation":
-            # User is in car valuation flow, handle it directly
-            # Pass intent_result so flow handler can use it for better context understanding
-            try:
-                from car_valuation_flow import handle_car_valuation_flow
-                response_text = await handle_car_valuation_flow(from_number, text, intent_result)
-                result = await send_whatsapp_message(from_number, response_text)
-                if result is None:
-                    print(f"⚠️ [process_text_message] WARNING: Failed to send car valuation flow response to {from_number}")
-                else:
-                    print(f"Car valuation flow response sent to {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"❌ [process_text_message] Error in car valuation flow: {flow_exc}")
-                import traceback
-                traceback.print_exc()
-                # Fall through to normal processing
-        
-        if state and state.flow_name == "emi":
-            # User is in EMI flow, handle it directly
-            # Pass intent_result so flow handler can use it for better context understanding
-            try:
-                from emi_flow import handle_emi_flow
-                response_text = await handle_emi_flow(from_number, text, intent_result)
-                result = await send_whatsapp_message(from_number, response_text)
-                if result is None:
-                    print(f"⚠️ [process_text_message] WARNING: Failed to send EMI flow response to {from_number}")
-                else:
-                    print(f"EMI flow response sent to {from_number}")
-                return
-            except Exception as flow_exc:
-                print(f"❌ [process_text_message] Error in EMI flow: {flow_exc}")
-                import traceback
-                traceback.print_exc()
-                # Fall through to normal processing
+        # PRIORITY: If user is in an active flow, route to that flow first (preserve continuity)
+        # This matches the behavior of intent_route.py and ensures context is maintained
+        # Only switch flows if intent is very clear and confident (handled above)
+        if state and state.flow_name:
+            # Check if there's a pending flow switch that needs confirmation
+            if state.pending_flow_switch:
+                # User is responding to a confirmation prompt - let the current flow handle it
+                print(f"🔵 [process_text_message] Pending flow switch detected: {state.pending_flow_switch.get('target_flow')}")
+            
+            # Route to the active flow - this preserves conversation context
+            # The flow handler will interpret the message in the correct context
+            if state.flow_name == "browse_car":
+                # User is in browse car flow, handle it directly
+                # Pass intent_result so flow handler can use it for better context understanding
+                try:
+                    response_text = await handle_browse_car_flow(from_number, text, intent_result)
+                    result = await send_whatsapp_message(from_number, response_text)
+                    if result is None:
+                        print(f"⚠️ [process_text_message] WARNING: Failed to send browse car flow response to {from_number}")
+                    else:
+                        print(f"Browse car flow response sent to {from_number}")
+                    return
+                except Exception as flow_exc:
+                    print(f"❌ [process_text_message] Error in browse car flow: {flow_exc}")
+                    import traceback
+                    traceback.print_exc()
+                    # Fall through to normal processing
+            elif state.flow_name == "car_valuation":
+                # User is in car valuation flow, handle it directly
+                # Pass intent_result so flow handler can use it for better context understanding
+                try:
+                    from car_valuation_flow import handle_car_valuation_flow
+                    response_text = await handle_car_valuation_flow(from_number, text, intent_result)
+                    result = await send_whatsapp_message(from_number, response_text)
+                    if result is None:
+                        print(f"⚠️ [process_text_message] WARNING: Failed to send car valuation flow response to {from_number}")
+                    else:
+                        print(f"Car valuation flow response sent to {from_number}")
+                    return
+                except Exception as flow_exc:
+                    print(f"❌ [process_text_message] Error in car valuation flow: {flow_exc}")
+                    import traceback
+                    traceback.print_exc()
+                    # Fall through to normal processing
+            elif state.flow_name == "emi":
+                # User is in EMI flow, handle it directly
+                # Pass intent_result so flow handler can use it for better context understanding
+                try:
+                    from emi_flow import handle_emi_flow
+                    response_text = await handle_emi_flow(from_number, text, intent_result)
+                    result = await send_whatsapp_message(from_number, response_text)
+                    if result is None:
+                        print(f"⚠️ [process_text_message] WARNING: Failed to send EMI flow response to {from_number}")
+                    else:
+                        print(f"EMI flow response sent to {from_number}")
+                    return
+                except Exception as flow_exc:
+                    print(f"❌ [process_text_message] Error in EMI flow: {flow_exc}")
+                    import traceback
+                    traceback.print_exc()
+                    # Fall through to normal processing
+            elif state.flow_name == "about_us":
+                # User is in about_us flow, handle it directly
+                try:
+                    from about_us_flow import handle_about_us_flow
+                    response_text = await handle_about_us_flow(from_number, text, intent_result)
+                    result = await send_whatsapp_message(from_number, response_text)
+                    if result is None:
+                        print(f"⚠️ [process_text_message] WARNING: Failed to send about_us flow response to {from_number}")
+                    else:
+                        print(f"About us flow response sent to {from_number}")
+                    return
+                except Exception as flow_exc:
+                    print(f"❌ [process_text_message] Error in about_us flow: {flow_exc}")
+                    import traceback
+                    traceback.print_exc()
+                    # Fall through to normal processing
         
         
         # Step 4: Route to appropriate flow based on AI-detected intent (if not already in a flow)
@@ -803,6 +830,22 @@ async def process_text_message(from_number: str, text: str, message_id: str):
                     traceback.print_exc()
                     # Fall through to normal processing
             
+            elif is_about_us_intent:
+                # Route to about_us flow
+                try:
+                    from about_us_flow import handle_about_us_flow
+                    response_text = await handle_about_us_flow(from_number, text, intent_result)
+                    result = await send_whatsapp_message(from_number, response_text)
+                    if result is None:
+                        print(f"⚠️ [process_text_message] WARNING: Failed to send about_us flow response to {from_number}")
+                    else:
+                        print(f"✅ [process_text_message] About us flow initiated for {from_number}")
+                    return
+                except Exception as flow_exc:
+                    print(f"❌ [process_text_message] Error initiating about_us flow: {flow_exc}")
+                    import traceback
+                    traceback.print_exc()
+                    # Fall through to normal processing
         
         # Step 6: Determine if the query is car-related
         car_related = is_car_related(intent_result, text)

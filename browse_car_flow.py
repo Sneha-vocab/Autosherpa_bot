@@ -1097,14 +1097,27 @@ async def handle_browse_car_flow(
             if car_number and 1 <= car_number <= len(cars_data):
                 selected_car = cars_data[car_number - 1]
                 conversation_manager.update_data(user_id, selected_car=selected_car)
-                conversation_manager.update_state(user_id, step="car_selected")
+                
+                # Automatically start test drive booking flow after car selection
+                conversation_manager.update_data(
+                    user_id,
+                    test_drive_name=None,
+                    test_drive_phone=None,
+                    test_drive_has_dl=None,
+                    test_drive_location=None,
+                    test_drive_home_address=None,
+                    test_drive_date=None,
+                    test_drive_time=None,
+                )
+                conversation_manager.update_state(user_id, step="test_drive_name")
+                
+                year_str = f"({selected_car.get('year')})" if selected_car.get('year') else ""
+                variant_str = f" {selected_car.get('variant')}" if selected_car.get('variant') else ""
                 
                 return ai_response if ai_response else (
-                    f"Excellent choice! You've selected the *{selected_car.get('brand')} {selected_car.get('model')}* 🎉\n\n"
-                    "What would you like to do next?\n\n"
-                    "1️⃣ Book a test drive\n"
-                    "2️⃣ Calculate EMI\n"
-                    "3️⃣ Change search criteria"
+                    f"Excellent choice! You've selected the *{selected_car.get('brand')} {selected_car.get('model')}{variant_str} {year_str}* 🎉\n\n"
+                    "Let's get your test drive booked! 🚗💨\n\n"
+                    "To get started, could you please share your name?"
                 )
             else:
                 return ai_response if ai_response else (

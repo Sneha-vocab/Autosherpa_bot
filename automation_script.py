@@ -2,13 +2,15 @@ import os
 import pandas as pd
 import requests
 
-API_URL = "http://localhost:8003/extract-intent"   # Change if needed
+API_URL = "http://localhost:8003/route-message"   # Updated to use route-message endpoint
 INPUT_EXCEL = "questions.xlsx"
 OUTPUT_EXCEL = "questions_output.xlsx"   # Will be created if missing
 
 
-def call_intent_api(message_text):
+def call_intent_api(message_text, user_id="automation_user"):
+    """Call the route-message endpoint with proper payload structure."""
     payload = {
+        "user_id": user_id,
         "message_text": message_text,
     }
 
@@ -51,10 +53,12 @@ def process_excel():
         api_response = call_intent_api(message)
 
         # Format response as a simple text string in one column
-        if "error" in api_response:
-            response_text = f"ERROR: {api_response['error']}"
+        if "error" in api_response or "detail" in api_response:
+            error_msg = api_response.get("error") or api_response.get("detail") or "Unknown error"
+            response_text = f"ERROR: {error_msg}"
         else:
-            response_text = api_response.get("response_from_flow", "No response from flow")
+            # The route-message endpoint returns response_from_flow
+            response_text = api_response.get("response_from_flow") or api_response.get("intent", "No response")
 
         # Append new row
         new_row = {
